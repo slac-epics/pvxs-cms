@@ -144,8 +144,10 @@ class CertStatusFactory {
      */
     static uint64_t ASN1ToUint64(const ASN1_INTEGER* asn1_number) {
         uint64_t uint64_number = 0;
-        for (int i = 0; i < asn1_number->length; ++i) {
-            uint64_number = uint64_number << 8 | asn1_number->data[i];
+        const auto data = ASN1_STRING_get0_data(asn1_number);
+        const int length = ASN1_STRING_length(asn1_number);
+        for (int i = 0; i < length; ++i) {
+            uint64_number = uint64_number << 8 | data[i];
         }
         return uint64_number;
     }

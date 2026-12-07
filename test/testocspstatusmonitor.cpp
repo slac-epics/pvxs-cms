@@ -94,9 +94,10 @@ KeyAndCert mint(const char* common_name, const uint64_t serial, const bool is_au
     X509_set_version(cert, 2);
     X509_set_pubkey(cert, made.key.get());
 
-    X509_NAME* const subject = X509_get_subject_name(cert);
-    X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_ASC,
+    const ossl_ptr<X509_NAME> subject(X509_NAME_new());
+    X509_NAME_add_entry_by_txt(subject.get(), "CN", MBSTRING_ASC,
                                reinterpret_cast<const unsigned char*>(common_name), -1, -1, 0);
+    if (X509_set_subject_name(cert, subject.get()) != 1) throw std::runtime_error("X509_set_subject_name");
 
     X509* const issuer_cert = issuer ? issuer->cert.get() : cert;
     EVP_PKEY* const issuer_key = issuer ? issuer->key.get() : made.key.get();

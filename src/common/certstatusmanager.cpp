@@ -311,14 +311,14 @@ time_t CmsStatusManager::getExpirationDateFromCert(const ossl_ptr<X509> &cert) {
  * @param certificate the certificate to retrieve the extension from
  * @return the X509_EXTENSION object, if found, otherwise throws an exception
  */
-X509_EXTENSION *CmsStatusManager::getStatusExtension(const X509 *certificate) {
+const X509_EXTENSION *CmsStatusManager::getStatusExtension(const X509 *certificate) {
     // Make sure the custom extensions are configured before querying them
     cms::ssl::osslInit();
     const int extension_index = X509_get_ext_by_NID(certificate, cms::ssl::NID_SPvaCertStatusURI, -1);
     if (extension_index < 0) throw CertStatusNoExtensionException("Failed to find Certificate-Status-PV extension in certificate.");
 
     // Get the extension object from the certificate
-    X509_EXTENSION *extension = X509_get_ext(certificate, extension_index);
+    const X509_EXTENSION *extension = X509_get_ext(certificate, extension_index);
     if (!extension) {
         throw CertStatusNoExtensionException("Failed to get Certificate-Status-PV extension from the certificate.");
     }
@@ -332,14 +332,14 @@ X509_EXTENSION *CmsStatusManager::getStatusExtension(const X509 *certificate) {
  * @param certificate the certificate to retrieve the extension from
  * @return the X509_EXTENSION object, if found, otherwise throws an exception
  */
-X509_EXTENSION *CmsStatusManager::getConfigExtension(const X509 *certificate) {
+const X509_EXTENSION *CmsStatusManager::getConfigExtension(const X509 *certificate) {
     // Make sure the custom extensions are configured before querying them
     cms::ssl::osslInit();
     const int extension_index = X509_get_ext_by_NID(certificate, cms::ssl::NID_SPvaCertConfigURI, -1);
     if (extension_index < 0) throw CertStatusNoExtensionException("Failed to find Certificate-Config-PV extension in certificate.");
 
     // Get the extension object from the certificate
-    X509_EXTENSION *extension = X509_get_ext(certificate, extension_index);
+    const X509_EXTENSION *extension = X509_get_ext(certificate, extension_index);
     if (!extension) {
         throw CertStatusNoExtensionException("Failed to get Certificate-Config-PV extension from the certificate.");
     }
@@ -353,8 +353,10 @@ std::string CmsStatusManager::getIssuerIdFromCert(const X509* cert_ptr) {
 
     // Convert the first 8 chars to hex
     std::stringstream ss;
-    for (int i = 0; i < akid->keyid->length && ss.tellp() < 8; i++) {
-        ss << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(akid->keyid->data[i]);
+    const auto data = ASN1_STRING_get0_data(akid->keyid);
+    const int length = ASN1_STRING_length(akid->keyid);
+    for (int i = 0; i < length && ss.tellp() < 8; i++) {
+        ss << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(data[i]);
     }
 
     return ss.str();
@@ -408,7 +410,7 @@ std::string CmsStatusManager::getStatusPvFromCert(const X509 *cert) {
     const auto extension = getStatusExtension(cert);
 
     // Retrieve the extension data which is an ASN1_OCTET_STRING object containing DER-encoded IA5String
-    const ASN1_OCTET_STRING *ext_data = X509_EXTENSION_get_data(extension);
+    const ASN1_OCTET_STRING *ext_data = X509_EXTENSION_get_data(const_cast<X509_EXTENSION *>(extension));
     if (!ext_data) throw CertStatusNoExtensionException("Failed to get data from the Certificate-Status-PV extension.");
 
     // Get the DER-encoded data
@@ -455,7 +457,7 @@ std::string CmsStatusManager::getConfigPvFromCert(const X509 *cert) {
     const auto extension = getConfigExtension(cert);
 
     // Retrieve the extension data, which is an ASN1_OCTET_STRING object containing DER-encoded IA5String
-    const ASN1_OCTET_STRING *ext_data = X509_EXTENSION_get_data(extension);
+    const ASN1_OCTET_STRING *ext_data = X509_EXTENSION_get_data(const_cast<X509_EXTENSION *>(extension));
     if (!ext_data) throw CertStatusNoExtensionException("Failed to get data from the Certificate-Config-PV extension.");
 
     // Get the DER-encoded data

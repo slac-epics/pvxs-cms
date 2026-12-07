@@ -2630,11 +2630,13 @@ static void insertLoadedCertIfMissing(const ConfigCms &config,
     {
         int pos = -1;
         pos = X509_get_ext_by_NID(cert.get(), NID_subject_key_identifier, pos);
-        X509_EXTENSION *ex = X509_get_ext(cert.get(), pos);
-        const ossl_ptr<ASN1_OCTET_STRING> skid(static_cast<ASN1_OCTET_STRING *>(X509V3_EXT_d2i(ex)), false);
+        const X509_EXTENSION *ex = X509_get_ext(cert.get(), pos);
+        const ossl_ptr<ASN1_OCTET_STRING> skid(static_cast<ASN1_OCTET_STRING *>(X509V3_EXT_d2i(const_cast<X509_EXTENSION *>(ex))), false);
         if (skid) {
             std::ostringstream ss;
-            for (int i = 0; i < skid->length; i++) ss << std::hex << std::setw(2) << std::setfill('0') << (int)skid->data[i];
+            const auto data = ASN1_STRING_get0_data(skid.get());
+            const int length = ASN1_STRING_length(skid.get());
+            for (int i = 0; i < length; i++) ss << std::hex << std::setw(2) << std::setfill('0') << (int)data[i];
             full_skid = ss.str();
         }
     }
@@ -2932,7 +2934,7 @@ std::string getCountryCode() {
  * @return the time_t representation of the not after time in the certificate
  */
 time_t getNotAfterTimeFromCert(const X509 *cert) {
-    const ASN1_TIME *cert_not_after = X509_get_notAfter(cert);
+    const ASN1_TIME *cert_not_after = X509_get0_notAfter(cert);
     const time_t not_after = CertDate::asn1TimeToTimeT(cert_not_after);
     return not_after;
 }
@@ -2944,7 +2946,7 @@ time_t getNotAfterTimeFromCert(const X509 *cert) {
  * @return the time_t representation of the not before time in the certificate
  */
 time_t getNotBeforeTimeFromCert(const X509 *cert) {
-    const ASN1_TIME *cert_not_before = X509_get_notBefore(cert);
+    const ASN1_TIME *cert_not_before = X509_get0_notBefore(cert);
     const time_t not_before = CertDate::asn1TimeToTimeT(cert_not_before);
     return not_before;
 }

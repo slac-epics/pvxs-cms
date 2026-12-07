@@ -217,8 +217,8 @@ class CmsStatusManager {
      * @return the extension
      * @throws CertStatusNoExtensionException if no extension is present in the certificate
      */
-    static X509_EXTENSION *getStatusExtension(const X509 *certificate);
-    static X509_EXTENSION *getConfigExtension(const X509 *certificate);
+    static const X509_EXTENSION *getStatusExtension(const X509 *certificate);
+    static const X509_EXTENSION *getConfigExtension(const X509 *certificate);
     static ossl_ptr<OCSP_RESPONSE> getOCSPResponse(const shared_array<const uint8_t> &ocsp_bytes);
     static ossl_ptr<OCSP_RESPONSE> getOCSPResponse(const uint8_t *ocsp_bytes, const size_t ocsp_bytes_len);
     static bool verifyOCSPResponse(const ossl_ptr<OCSP_BASICRESP> &basic_response, X509_STORE *trusted_store_ptr);

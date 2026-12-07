@@ -234,36 +234,37 @@ std::vector<std::string> getSubjectOrganizationalUnits(const X509_NAME *subject)
  * @param certificate A pointer to a certificate
  */
 void CertFactory::setSubject(const ossl_ptr<X509> &certificate) const {
-    const auto subject_name(X509_get_subject_name(certificate.get()));
-    if (subject_name) {
-        if (X509_NAME_add_entry_by_txt(subject_name, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char *>(name_.c_str()), -1, -1, 0) != 1) {
-            throw std::runtime_error(SB() << "Failed to set common name in certificate subject: " << name_);
+    const ossl_ptr<X509_NAME> subject_name(X509_NAME_new());
+    if (X509_NAME_add_entry_by_txt(subject_name.get(), "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char *>(name_.c_str()), -1, -1, 0) != 1) {
+        throw std::runtime_error(SB() << "Failed to set common name in certificate subject: " << name_);
+    }
+    log_debug_printf(certs, "SUBJECT CN: %s\n", name_.c_str());
+    // Emitted leaf first: common name, then organizational units, then organization,
+    // then country. A name written this way reads as a containment path, each part
+    // enclosing the one before it, which is how access control rules read it.
+    //
+    // One entry per unit, each its own relative distinguished name (the trailing 0), in the
+    // order supplied. Folding them into one relative distinguished name carries
+    // no order at all.
+    for (const auto &org_unit : org_unit_) {
+        if (org_unit.empty()) continue;
+        if (X509_NAME_add_entry_by_txt(subject_name.get(), "OU", MBSTRING_ASC, reinterpret_cast<const unsigned char *>(org_unit.c_str()), -1, -1, 0) != 1) {
+            throw std::runtime_error(SB() << "Failed to set organizational unit in certificate subject: " << name_);
         }
-        log_debug_printf(certs, "SUBJECT CN: %s\n", name_.c_str());
-        // Emitted leaf first: common name, then organizational units, then organization,
-        // then country. A name written this way reads as a containment path, each part
-        // enclosing the one before it, which is how access control rules read it.
-        //
-        // One entry per unit, each its own relative distinguished name (the trailing 0), in the
-        // order supplied. Folding them into one relative distinguished name carries
-        // no order at all.
-        for (const auto &org_unit : org_unit_) {
-            if (org_unit.empty()) continue;
-            if (X509_NAME_add_entry_by_txt(subject_name, "OU", MBSTRING_ASC, reinterpret_cast<const unsigned char *>(org_unit.c_str()), -1, -1, 0) != 1) {
-                throw std::runtime_error(SB() << "Failed to set organizational unit in certificate subject: " << name_);
-            }
-            log_debug_printf(certs, "SUBJECT OU: %s\n", org_unit.c_str());
-        }
-        if (!org_.empty() &&
-            X509_NAME_add_entry_by_txt(subject_name, "O", MBSTRING_ASC, reinterpret_cast<const unsigned char *>(org_.c_str()), -1, -1, 0) != 1) {
-            throw std::runtime_error(SB() << "Failed to set org in certificate subject: " << name_);
-        }
-        log_debug_printf(certs, "SUBJECT  O: %s\n", org_.c_str());
-        if (!country_.empty() &&
-            X509_NAME_add_entry_by_txt(subject_name, "C", MBSTRING_ASC, reinterpret_cast<const unsigned char *>(country_.c_str()), -1, -1, 0) != 1) {
-            throw std::runtime_error(SB() << "Failed to set country in certificate subject: " << name_);
-        }
-        log_debug_printf(certs, "SUBJECT  C: %s\n", country_.c_str());
+        log_debug_printf(certs, "SUBJECT OU: %s\n", org_unit.c_str());
+    }
+    if (!org_.empty() &&
+        X509_NAME_add_entry_by_txt(subject_name.get(), "O", MBSTRING_ASC, reinterpret_cast<const unsigned char *>(org_.c_str()), -1, -1, 0) != 1) {
+        throw std::runtime_error(SB() << "Failed to set org in certificate subject: " << name_);
+    }
+    log_debug_printf(certs, "SUBJECT  O: %s\n", org_.c_str());
+    if (!country_.empty() &&
+        X509_NAME_add_entry_by_txt(subject_name.get(), "C", MBSTRING_ASC, reinterpret_cast<const unsigned char *>(country_.c_str()), -1, -1, 0) != 1) {
+        throw std::runtime_error(SB() << "Failed to set country in certificate subject: " << name_);
+    }
+    log_debug_printf(certs, "SUBJECT  C: %s\n", country_.c_str());
+    if (X509_set_subject_name(certificate.get(), subject_name.get()) != 1) {
+        throw std::runtime_error(SB() << "Failed to set certificate subject: " << name_);
     }
 }
 
@@ -572,7 +573,7 @@ void CertFactory::writeCertsToBio(const ossl_ptr<BIO> &bio, const STACK_OF(X509)
 }
 
 time_t CertFactory::getNotAfterTimeFromCert(const ossl_ptr<X509> &cert) {
-    const ASN1_TIME *cert_not_after = X509_get_notAfter(cert.get());
+    const ASN1_TIME *cert_not_after = X509_get0_notAfter(cert.get());
     const time_t not_after = CertDate::asn1TimeToTimeT(cert_not_after);
     return not_after;
 }
@@ -591,14 +592,16 @@ void CertFactory::set_skid(const ossl_ptr<X509> &certificate) {
     std::stringstream skid_ss;
 
     pos = X509_get_ext_by_NID(certificate.get(), NID_subject_key_identifier, pos);
-    X509_EXTENSION *ex = X509_get_ext(certificate.get(), pos);
+    const X509_EXTENSION *ex = X509_get_ext(certificate.get(), pos);
 
-    const ossl_ptr<ASN1_OCTET_STRING> skid(static_cast<ASN1_OCTET_STRING *>(X509V3_EXT_d2i(ex)), false);
+    const ossl_ptr<ASN1_OCTET_STRING> skid(static_cast<ASN1_OCTET_STRING *>(X509V3_EXT_d2i(const_cast<X509_EXTENSION *>(ex))), false);
 
     if (skid != nullptr) {
         // Convert to hexadecimal string
-        for (int i = 0; i < skid->length; i++) {
-            skid_ss << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(skid->data[i]);
+        const auto data = ASN1_STRING_get0_data(skid.get());
+        const int length = ASN1_STRING_length(skid.get());
+        for (int i = 0; i < length; i++) {
+            skid_ss << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(data[i]);
         }
     }
 

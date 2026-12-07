@@ -179,7 +179,7 @@ ossl_ptr<OCSP_CERTID> CertStatusFactory::createOCSPCertId(const uint64_t& serial
     const ASN1_BIT_STRING* issuer_key = X509_get0_pubkey_bitstr(cert_auth_cert_.get());
     const ossl_ptr<EVP_MD_CTX> mdctx(EVP_MD_CTX_new());
     EVP_DigestInit_ex(mdctx.get(), digest, nullptr);
-    EVP_DigestUpdate(mdctx.get(), issuer_key->data, issuer_key->length);
+    EVP_DigestUpdate(mdctx.get(), ASN1_STRING_get0_data(issuer_key), ASN1_STRING_length(issuer_key));
     EVP_DigestFinal_ex(mdctx.get(), issuer_key_hash, &issuer_key_hash_len);
 
     // Convert uint64_t serial number to ASN1_INTEGER
