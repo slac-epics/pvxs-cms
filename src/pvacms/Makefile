@@ -13,7 +13,7 @@
 #   TOP/src/Makefile    : common build setup + includes this fragment
 #   TOP/src/pvacms/*    : pvacms entrypoints/config sources
 #   TOP/src/common/*    : shared CMS/cert implementation sources
-#   TOP/src/authn/*     : shared config/authn sources (re-used by pvacms)
+#   TOP/src/authn/*     : shared config/authn sources (reused by pvacms)
 ########################################################################
 
 # Allow sources in these directories to be found by basename
