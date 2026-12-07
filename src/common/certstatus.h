@@ -723,9 +723,9 @@ struct CertStatus {
         }
 
         // Convert the first 8 chars to hex
-        const auto buf = skid->data;
+        const auto buf = ASN1_STRING_get0_data(skid.get());
         std::stringstream ss;
-        for (int i = 0; i < skid->length && ss.tellp() < 8; i++) {
+        for (int i = 0; i < ASN1_STRING_length(skid.get()) && ss.tellp() < 8; i++) {
             ss << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(buf[i]);
         }
 
