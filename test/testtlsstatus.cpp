@@ -400,10 +400,11 @@ MAIN(testtlsstatus) {
         X509_gmtime_adj(X509_getm_notBefore(forged.get()), 0);
         X509_gmtime_adj(X509_getm_notAfter(forged.get()), 3600);
         X509_set_pubkey(forged.get(), key.get());
-        auto *name = X509_get_subject_name(forged.get());
-        X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
+        const ossl_ptr<X509_NAME> name(X509_NAME_new());
+        X509_NAME_add_entry_by_txt(name.get(), "CN", MBSTRING_ASC,
                                    reinterpret_cast<const unsigned char *>("impostor"), -1, -1, 0);
-        X509_set_issuer_name(forged.get(), name);
+        X509_set_subject_name(forged.get(), name.get());
+        X509_set_issuer_name(forged.get(), name.get());
 
         // Claim an identifier of our choosing, as an attacker would.
         const std::string claimed_hex = "0123456789abcdef0123456789abcdef01234567";
@@ -453,10 +454,11 @@ MAIN(testtlsstatus) {
         X509_gmtime_adj(X509_getm_notBefore(honest.get()), 0);
         X509_gmtime_adj(X509_getm_notAfter(honest.get()), 3600);
         X509_set_pubkey(honest.get(), key.get());
-        auto *hname = X509_get_subject_name(honest.get());
-        X509_NAME_add_entry_by_txt(hname, "CN", MBSTRING_ASC,
+        const ossl_ptr<X509_NAME> hname(X509_NAME_new());
+        X509_NAME_add_entry_by_txt(hname.get(), "CN", MBSTRING_ASC,
                                    reinterpret_cast<const unsigned char *>("honest"), -1, -1, 0);
-        X509_set_issuer_name(honest.get(), hname);
+        X509_set_subject_name(honest.get(), hname.get());
+        X509_set_issuer_name(honest.get(), hname.get());
 
         X509V3_CTX ctx;
         X509V3_set_ctx_nodb(&ctx);
