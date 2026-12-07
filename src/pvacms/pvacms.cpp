@@ -2631,7 +2631,7 @@ static void insertLoadedCertIfMissing(const ConfigCms &config,
         int pos = -1;
         pos = X509_get_ext_by_NID(cert.get(), NID_subject_key_identifier, pos);
         const X509_EXTENSION *ex = X509_get_ext(cert.get(), pos);
-        const ossl_ptr<ASN1_OCTET_STRING> skid(static_cast<ASN1_OCTET_STRING *>(X509V3_EXT_d2i(ex)), false);
+        const ossl_ptr<ASN1_OCTET_STRING> skid(static_cast<ASN1_OCTET_STRING *>(X509V3_EXT_d2i(const_cast<X509_EXTENSION *>(ex))), false);
         if (skid) {
             std::ostringstream ss;
             const auto data = ASN1_STRING_get0_data(skid.get());
