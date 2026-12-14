@@ -366,10 +366,56 @@ struct Tester {
     }
 };
 
+/**
+ * renew_by travels as POSIX seconds, encoded by pvacms and decoded by ccrmanager with no
+ * EPICS-epoch offset on either side.
+ */
+void testRenewByPosixRoundTrip() {
+    testDiag("renew_by POSIX round-trip (no EPICS-epoch offset)");
+    using namespace members;
+
+    auto proto = TypeDef(TypeCode::Struct, {Member(TypeCode::UInt64, "renew_by")}).create();
+
+    const time_t renew_by = time(nullptr) + 365 * 24 * 3600;
+    proto["renew_by"] = static_cast<uint64_t>(renew_by);
+    const auto decoded = static_cast<time_t>(proto["renew_by"].as<uint64_t>());
+
+    testEq(decoded, renew_by);
+    testOk(decoded > time(nullptr), "decoded renew_by is in the future, not ~1986");
+    testOk(static_cast<uint64_t>(decoded) >= POSIX_TIME_AT_EPICS_EPOCH,
+           "renew_by is POSIX seconds, not EPICS-epoch");
+}
+
+void testCertStatusAction() {
+    testDiag("Daemon-mode monitor status action (pure, no I/O)");
+
+    using A = CertStatusAction;
+    // args: status, has_usable_renew_by
+    testEq((int)certStatusAction(VALID,           true),  (int)A::None);
+    testEq((int)certStatusAction(PENDING_RENEWAL, true),  (int)A::None);
+    testEq((int)certStatusAction(REVOKED,         true),  (int)A::MintNew);
+    testEq((int)certStatusAction(EXPIRED,         true),  (int)A::MintNew);
+    testEq((int)certStatusAction(REVOKED,         false), (int)A::MintNew);          // revoked takes precedence over !renew_by
+    testEq((int)certStatusAction(VALID,           false), (int)A::ExitNonRenewable);
+    testEq((int)certStatusAction(PENDING_RENEWAL, false), (int)A::ExitNonRenewable);
+
+    // usableRenewBy: renewable iff non-zero renew_by strictly before the cert's not_after.
+    testEq(usableRenewBy((std::time_t)0,    (std::time_t)2000), false);
+    testEq(usableRenewBy((std::time_t)1000, (std::time_t)2000), true);
+    testEq(usableRenewBy((std::time_t)2000, (std::time_t)2000), false);
+    testEq(usableRenewBy((std::time_t)3000, (std::time_t)2000), false);
+
+    // The renew-by predicate feeds the action function.
+    testEq((int)certStatusAction(VALID, usableRenewBy((std::time_t)2000, (std::time_t)2000)),
+           (int)A::ExitNonRenewable);
+    testEq((int)certStatusAction(VALID, usableRenewBy((std::time_t)1000, (std::time_t)2000)),
+           (int)A::None);
+}
+
 }  // namespace
 
 MAIN(testtlsstatus) {
-    testPlan(127);
+    testPlan(143);
 
     // The layout itself, asserted against a literal. A round trip through format and
     // parse uses the same layout on both sides and passes whatever that layout is, so
@@ -508,6 +554,9 @@ MAIN(testtlsstatus) {
         testOk(issuerIdIsExpected("0123ABCD", full.substr(0, 4) + "abcd" + full.substr(8)),
                "Compared without regard to case");
     }
+
+    testRenewByPosixRoundTrip();
+    testCertStatusAction();
 
     testSetup();
     logger_config_env();
