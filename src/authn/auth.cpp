@@ -221,8 +221,12 @@ struct RenewalManager {
      * healthy, renews when the CMS flags renewal_due.
      */
     void onStatusUpdate(client::Subscription& s, const std::string& pv_name) {
-        try {
-            while(auto update = s.pop()) {
+        // Drained, not read once: the subscription calls back again only after pop() has
+        // emptied the queue, so stopping at a connect event leaves every later update unseen.
+        for (;;) {
+            try {
+                const auto update = s.pop();
+                if (!update) return;
                 if (handleStatus(update, pv_name)) return; // daemon stopping or monitor restarted
 
                 auto renewal_due_value = update["renewal_due"];
@@ -241,15 +245,15 @@ struct RenewalManager {
                         log_err_printf(config, "Certificate renewal failed: %s. Will retry after next status update (or manual intervention).\n", e.what());
                     }
                 }
+            } catch (client::Connected& conn) {
+                log_debug_printf(config, "Connected to certificate status PV %s\n", pv_name.c_str());
+            } catch (client::Disconnect& disconn) {
+                // Benign: keep reusing the current cert and let the subscription reconnect.
+                std::cout << "Disconnected from certificate status PV " << pv_name
+                          << "; reusing current certificate until PVACMS returns" << std::endl;
+            } catch(std::exception& e) {
+                 log_err_printf(config, "Error in renewal subscription callback: %s\n", e.what());
             }
-        } catch (client::Connected& conn) {
-            log_debug_printf(config, "Connected to certificate status PV %s\n", pv_name.c_str());
-        } catch (client::Disconnect& disconn) {
-            // Benign: keep reusing the current cert and let the subscription reconnect.
-            std::cout << "Disconnected from certificate status PV " << pv_name
-                      << "; reusing current certificate until PVACMS returns" << std::endl;
-        } catch(std::exception& e) {
-             log_err_printf(config, "Error in renewal subscription callback: %s\n", e.what());
         }
     }
 

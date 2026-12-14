@@ -207,6 +207,13 @@ testorgunits_SRCS += openssl.cpp
 testorgunits_LIBS += pvxsIoc dbRecStd dbCore ca
 testorgunits_SYS_LIBS += sqlite3
 
+# Renewal against a running pvacms and authnstd: the hint, renewing in place, and renewing
+# past the renew-by date
+TESTS += testrenewal
+TESTPROD_HOST += testrenewal
+testrenewal_SRCS += testrenewal.cpp
+testrenewal_SYS_LIBS += sqlite3
+
 endif # PVXS_CMS_STORAGE
 endif # PVXS_ENABLE_PVACMS
 endif # BASE_3_15

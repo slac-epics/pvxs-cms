@@ -2,7 +2,7 @@
 
 Serials must be unique within the issuing authority's authoritative store. Different serials may have identical subjects when certificate or authentication policy allows them. Storage does not impose a universal subject-uniqueness rule or maintain subject reservations.
 
-`CreationAdmission` names the caller's policy at the storage boundary. `CreationError` reports failed creation without assuming rollback succeeded. Schema, authentication/state policy, and renewal and import rules remain unchanged.
+`CreationAdmission` names the caller's policy at the storage boundary. `CreationError` reports failed creation without assuming rollback succeeded. Schema, authentication/state policy, and import rules remain unchanged.
 
 ## Existing rules
 
@@ -30,7 +30,7 @@ Production creation passes those four states through `CreationAdmission::rejectM
 | Newly generated administrator certificate | Reject matching subjects in the four states |
 | Certificate for the PVACMS service | Allow subject overlap; every service keychain carries the same subject |
 | Loading an existing certificate or using `--preload-cert` | `create(record, CreationAdmission::allowSubjectOverlap(), true)` after existing checks |
-| Renewal found for the same ordered subject, with `renewal_due != 0` and one of the four states | Updates the existing serial; does not create another certificate row |
+| Renewal: a request with a renew-by date, whose newest certificate with the same ordered subject and key is in one of the four states and flagged for renewal or `PENDING_RENEWAL` | Updates the existing serial; does not create another certificate row |
 
 Certificate logic maps `CertFactory::allow_duplicates_` to a named admission value; storage neither stores an exemption nor recognizes authenticators. A matching row in one of the four states still blocks a later standard-authenticator creation, regardless of which authenticator issued the earlier certificate. Automatic approval does not grant permission to overlap. `loaded` changes error wording, not admission policy. The serial primary key still applies when subject overlap is allowed.
 
@@ -122,11 +122,11 @@ The remaining table includes requirements for future providers; it does not clai
 
 - `CertificateStatus::isRevokedOrExpired()` groups `EXPIRED`, `REVOKED`, `AUTHORITY_REVOKED`, and `AUTHORITY_EXPIRED`. Creation skips those states, but also skips `UNKNOWN`, which that function does not classify as revoked or expired. Authority states normally change published status without changing the certificate's stored state.
 - A certificate past its dates may still block until its stored state changes.
-- `findRenewal()` uses exact subject, the four states, and `renewal_due != 0`, excluding the candidate serial. It uses `LIMIT 1` without ordering and does not select by existing key or certificate usage, so allowed overlaps can make the renewal target ambiguous.
+- `findRenewal()` takes the newest certificate, by creation date, with the exact subject and key in the four states, excluding the candidate serial. Certificate usage is not compared.
 - Renewal lookup and update are separate calls; the update does not recheck current state. A revocation between them can be overwritten by a stale renewal.
 - Import preserves subject overlap after its current checks; serial insertion still uses the primary key. An already-present serial with a nonzero expiry causes an early return without comparing certificate identity.
 
-No behavior is changed here. A follow-up needs a renewal target: an explicit existing serial with authorization to renew it, or a key-based selection rule that rejects multiple matches. Matching any subject is ambiguous when overlaps are allowed, and a key alone is not unique. Treatment of stored `UNKNOWN` also needs an explicit decision before broadening the standard policy to every nonterminal value.
+Treatment of stored `UNKNOWN` needs an explicit decision before broadening the standard policy to every nonterminal value.
 
 ## Implementation references
 

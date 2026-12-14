@@ -161,7 +161,8 @@ bool postUpdateToNextCertToExpire(const CertStatusFactory &cert_status_factory,
                                   const std::string &issuer_id,
                                   const std::string &full_skid = {});
 
-DbCert getOriginalCert(CertFactory &cert_factory, const StoragePtr &certs_db, const std::string &issuer_id);
+DbCert getOriginalCert(CertFactory &cert_factory, const StoragePtr &certs_db, const std::string &issuer_id,
+                       const std::string &full_skid);
 
 bool postUpdateToNextCertNearingRenewal(const CertStatusFactory &cert_status_creator,
                                   server::WildcardPV &status_pv,
@@ -766,12 +767,11 @@ void onCreateCertificate(ConfigCms &config,
         std::string pem_string;
 
         ///////////////////////////////////////////////
-        // Check if this certificate is renewing a prior one
-        // We check by looking for certificates that have the same subject as this one
-        // are not expired or revoked, and that have a valid renew_by date
-
-        // Get the original Certificate to be renewed if one exists
-        const auto original_certificate = getOriginalCert(certificate_factory, certs_db, issuer_id);
+        // Check if this certificate is renewing the one the holder already holds. A request
+        // without a renew-by date cannot extend one, so it is not a renewal.
+        const auto original_certificate = renew_by > 0
+                                              ? getOriginalCert(certificate_factory, certs_db, issuer_id, full_skid)
+                                              : DbCert(0, 0, 0, UNKNOWN);
         // If we got an original certificate ok, then renew it
         if (original_certificate.status != UNKNOWN) {
             // The new renewal date is the renewal date from this ccr unless it's less than the expiration date of the original cert
@@ -2457,7 +2457,8 @@ bool postUpdateToNextCertToExpire(const CertStatusFactory &creator, server::Wild
     return true;
 }
 
-DbCert getOriginalCert(CertFactory &cert_factory, const StoragePtr &certs_db, const std::string &issuer_id) {
+DbCert getOriginalCert(CertFactory &cert_factory, const StoragePtr &certs_db, const std::string &issuer_id,
+                       const std::string &full_skid) {
     Guard G(status_update_lock);
     storage::Subject subject;
     subject.cn = cert_factory.name_;
@@ -2465,7 +2466,7 @@ DbCert getOriginalCert(CertFactory &cert_factory, const StoragePtr &certs_db, co
     subject.units = cert_factory.org_unit_;
     subject.c = cert_factory.country_;
     storage::Certificate record;
-    if (!certs_db->findRenewal(subject, cert_factory.serial_,
+    if (!certs_db->findRenewal(subject, full_skid, cert_factory.serial_,
                               {VALID, PENDING_APPROVAL, PENDING_RENEWAL, PENDING}, record))
         return {0, 0, 0, UNKNOWN};
     log_info_printf(pvacms, "%s ..↻\n", getCertId(issuer_id, record.serial).c_str());
@@ -2482,10 +2483,11 @@ bool postUpdateToNextCertNearingRenewal(const CertStatusFactory &creator, server
     const auto serial = entry.serial;
     try {
         const auto name = getCertStatusURI(cert_pv_prefix, issuer_id, serial);
-        updateCertificateStatus(certs_db, serial, VALID, -1, {});
-        // Renewal hints omit the stored renewal deadline.
+        // Flag the renewal, so the holder's next request renews this certificate
+        updateCertificateRenewalStatus(certs_db, serial, VALID, 0);
+        const auto validity = getCertificateValidity(certs_db, serial);
         const auto status = creator.createPVACertificateStatus(
-            serial, VALID, timeNow(), CertDate(timeNow()), CertDate(time_t{0}), true);
+            serial, VALID, timeNow(), CertDate(timeNow()), CertDate(validity.renew_by), true);
         postCertificateStatus(status_pv, name, serial, status);
         log_info_printf(pvacmsmonitor, "%s ==> RENEWAL DUE\n", getCertId(issuer_id, serial).c_str());
     } catch (const std::runtime_error &error) {

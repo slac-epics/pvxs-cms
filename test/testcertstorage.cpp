@@ -218,16 +218,31 @@ void testApprovalAndRenewal() {
     testEq(number(fixture.database, "SELECT renewal_due FROM certs"), int64_t(1));
     testEq(fixture.provider->validity(1).renew_by, record.renew_by);
     Certificate renewed;
-    testOk1(fixture.provider->findRenewal(record, 2, active, renewed));
+    testOk1(fixture.provider->findRenewal(record, record.skid, 2, active, renewed));
     testEq(renewed.serial, uint64_t(1));
     testEq(renewed.not_after, record.not_after);
-    testOk1(!fixture.provider->findRenewal(record, 1, active, renewed));
-    testOk1(!fixture.provider->findRenewal(other, 2, active, renewed));
+    testOk1(!fixture.provider->findRenewal(record, record.skid, 1, active, renewed));
+    testOk1(!fixture.provider->findRenewal(other, record.skid, 2, active, renewed));
+    testOk(!fixture.provider->findRenewal(record, "another key", 2, active, renewed),
+           "a request with another key does not find the certificate");
     fixture.provider->renew(1, VALID, 1900, 400);
     testEq(fixture.provider->validity(1).renew_by, int64_t(1900));
     testEq(number(fixture.database, "SELECT renewal_due FROM certs"), int64_t(0));
     testEq(number(fixture.database, "SELECT created_date FROM certs"), record.created_date);
-    testOk1(!fixture.provider->findRenewal(record, 2, active, renewed));
+    testOk1(!fixture.provider->findRenewal(record, record.skid, 2, active, renewed));
+    fixture.provider->updateStatus(1, PENDING_RENEWAL, -1, 450, {VALID});
+    testOk(fixture.provider->findRenewal(record, record.skid, 2, active, renewed),
+           "a PENDING_RENEWAL certificate is found without the renewal flag");
+    fixture.provider->updateStatus(1, VALID, -1, 460, {PENDING_RENEWAL});
+    auto newer = certificate(3);
+    newer.created_date = record.created_date + 50;
+    fixture.provider->create(newer, allowed_overlap);
+    fixture.provider->renew(1, VALID, 0, 470);
+    testOk(!fixture.provider->findRenewal(record, record.skid, 2, active, renewed),
+           "an older flagged certificate is not found while the newest with the key is not flagged");
+    fixture.provider->renew(3, VALID, 0, 470);
+    testOk1(fixture.provider->findRenewal(record, record.skid, 2, active, renewed));
+    testEq(renewed.serial, uint64_t(3));
     fixture.provider->touch(1, 500);
     testEq(fixture.provider->status(1).status_date, int64_t(500));
     testEq(fixture.provider->status(1).status, int(VALID));
@@ -284,7 +299,7 @@ void testUnavailableTables() {
     testOk1(refuses([&] { provider.create(record, allowed_overlap, true); }));
     testOk1(sqlite3_get_autocommit(fixture.database));
     Certificate found_record;
-    testOk1(!provider.findRenewal(record, 2, active, found_record));
+    testOk1(!provider.findRenewal(record, record.skid, 2, active, found_record));
     testOk1(refuses([&] { provider.updateStatus(1, REVOKED, 0, 100, active); }));
     testOk1(refuses([&] { provider.renew(1, VALID, 1900, 100); }));
     testOk1(refuses([&] { provider.touch(1, 100); }));
@@ -771,7 +786,7 @@ public:
     std::string commonName(uint64_t) const override { throw std::logic_error("Unexpected read"); }
     bool previouslyApproved(const Subject &) const override { throw std::logic_error("Unexpected read"); }
     void create(const Certificate &, const CreationAdmission &, bool) override { throw std::logic_error("Unexpected write"); }
-    bool findRenewal(const Subject &, uint64_t, const std::vector<int> &, Certificate &) const override { throw std::logic_error("Unexpected read"); }
+    bool findRenewal(const Subject &, const std::string &, uint64_t, const std::vector<int> &, Certificate &) const override { throw std::logic_error("Unexpected read"); }
     void updateStatus(uint64_t, int, int, int64_t, const std::vector<int> &) override { throw std::logic_error("Unexpected write"); }
     void renew(uint64_t, int, int64_t, int64_t) override { throw std::logic_error("Unexpected write"); }
     void touch(uint64_t, int64_t) override { throw std::logic_error("Unexpected write"); }

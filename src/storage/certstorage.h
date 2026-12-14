@@ -100,7 +100,9 @@ public:
     /** Returns after commit; CreationError reports the failure and whether rollback is confirmed. */
     virtual void create(const Certificate &certificate, const CreationAdmission &admission,
                         bool loaded = false) = 0;
-    virtual bool findRenewal(const Subject &subject, uint64_t excluded_serial,
+    /** Finds the newest certificate with this subject and key identifier in one of `states`;
+     *  true only when it is flagged for renewal or PENDING_RENEWAL. */
+    virtual bool findRenewal(const Subject &subject, const std::string &skid, uint64_t excluded_serial,
                              const std::vector<int> &states, Certificate &certificate) const = 0;
     virtual void updateStatus(uint64_t serial, int state, int approval, int64_t now,
                               const std::vector<int> &allowed_states) = 0;

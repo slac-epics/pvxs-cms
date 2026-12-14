@@ -33,6 +33,7 @@ namespace storage {
 namespace {
 
 using cms::cert::PENDING_APPROVAL;
+using cms::cert::PENDING_RENEWAL;
 using cms::cert::SqliteStmt;
 using cms::cert::applySqliteHardening;
 using cms::cert::getOrganizationalUnitsClause;
@@ -237,7 +238,7 @@ public:
         }
     }
 
-    bool findRenewal(const Subject &subject, const uint64_t excluded_serial,
+    bool findRenewal(const Subject &subject, const std::string &skid, const uint64_t excluded_serial,
                      const std::vector<int> &states, Certificate &record) const override {
         Lock lock(mutex_);
         SqliteStmt statement;
@@ -246,9 +247,11 @@ public:
         if (sqlite3_prepare_v2(database_, sql.c_str(), -1, statement.acquire(), nullptr) != SQLITE_OK)
             return false;
         bindSubject(statement, subject);
+        bindText(statement, ":skid", skid);
         bindNumber(statement, ":serial", signedSerial(excluded_serial));
         bindStates(statement, states, timeNow());
         if (sqlite3_step(statement) != SQLITE_ROW) return false;
+        if (sqlite3_column_int(statement, 4) == 0 && sqlite3_column_int(statement, 3) != PENDING_RENEWAL) return false;
         record.serial = unsignedSerial(sqlite3_column_int64(statement, 0));
         record.not_after = sqlite3_column_int64(statement, 1);
         record.renew_by = sqlite3_column_int64(statement, 2);

@@ -947,6 +947,12 @@ CertData getCertificate(bool & /*retrieved_credentials*/,
                 cms::cert::printAnchorListing(cert_data, std::cout);
 
             log_info_printf(auth, "--------------------------------------%s", "\n");
+        } else if (held_before_request.cert) {
+            // Renewed in place: the certificate already held stays in use until the new renew-by date
+            cert_data = IdFileFactory::create(tls_keychain_file, tls_keychain_pwd)->getCertDataFromFile();
+            cert_data.renew_by = renew_by;
+            std::cout << "Certificate renewed     : " << tls_keychain_file << std::endl;
+            if (renew_by) log_info_printf(auth, "RENEWAL BY: %s\n", CertDate(renew_by).s.c_str());
         }
     }
     return cert_data;

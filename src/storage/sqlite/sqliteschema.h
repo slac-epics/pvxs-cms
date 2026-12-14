@@ -120,23 +120,24 @@
     "FROM certs "                       \
     "WHERE skid = :skid "
 
-// Get the certificate due to be renewed
+// The newest certificate with the request's subject and key: the one the holder's keychain holds
 #define SQL_GET_RENEWED_CERT          \
     "SELECT serial"                   \
     "     , not_after "               \
     "     , renew_by "                \
     "     , status "                  \
+    "     , renewal_due "             \
     "FROM certs "                     \
     "WHERE CN = :CN "                 \
     "  AND O = :O "                   \
     "  AND C = :C "                   \
+    "  AND skid = :skid "             \
     "  AND status IN (:status0, :status1, :status2, :status3) " \
-    "  AND serial != :serial "        \
-    "  AND renewal_due != 0 "
+    "  AND serial != :serial "
 
 // Appended after the organizational unit comparison, which must sit inside the WHERE clause
 #define SQL_GET_RENEWED_CERT_TAIL     \
-    " LIMIT 1 "
+    " ORDER BY created_date DESC LIMIT 1 "
 
 #define SQL_TOUCH_CERT_STATUS         \
     "UPDATE certs "                   \
