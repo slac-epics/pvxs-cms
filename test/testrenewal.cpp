@@ -6,8 +6,8 @@
 /**
  * Renewal against a running pvacms and authnstd: the renewal hint carries the stored renew-by
  * date, the daemon renews in place on it, a request with another key does not renew, a
- * certificate past its renew-by date returns to VALID in place, and an older certificate with
- * the same key is not renewed in place of the newest.
+ * certificate past its renew-by date returns to VALID in place, and neither an older certificate
+ * with the same key nor one whose renew-by date is its expiry is renewed in place.
  *
  * Dates are moved in the database so each step waits for one status-monitor pass, not for the
  * dates themselves.
@@ -271,7 +271,7 @@ MAIN(testrenewal) {
     const std::string database = work + "/certs.db";
     const std::string name = "renewal";
 
-    testPlan(16);
+    testPlan(18);
 
     const auto pvacms_port = std::to_string(freePort());
     const auto pvacms_env = isolatedEnvironment({
@@ -306,6 +306,13 @@ MAIN(testrenewal) {
     const auto with = [&request](std::vector<std::string> extra) {
         extra.insert(extra.end(), request.begin(), request.end());
         return extra;
+    };
+    // Refused as a duplicate subject, not failed for any other reason
+    const auto refused = [&](const std::vector<std::string> &arguments, const std::string &home,
+                             const std::string &log) {
+        const auto path = work + "/" + log;
+        return run(authnstd, arguments, client_env(home), path) != 0 &&
+               readFile(path).find("Duplicate Certificate Subject") != std::string::npos;
     };
 
     // Approval is off so the certificate is VALID at once, and custom durations are refused so
@@ -344,7 +351,7 @@ MAIN(testrenewal) {
     dueForHint(database, name);
     testOk(waitFor([&] { return certificate(database, name).renewal_due != 0; }, kMonitorPass),
            "the renewal hint flags the certificate");
-    testOk(run(authnstd, request, client_env("other-key"), work + "/other-key.log") != 0,
+    testOk(refused(request, "other-key", "other-key.log"),
            "a request for the same subject with another key is refused");
     const auto other_key = certificate(database, name);
     testOk(other_key.count == 1 && other_key.renew_by == renewed.renew_by,
@@ -375,12 +382,23 @@ MAIN(testrenewal) {
                 + ", skid, CN, O, OU, C, approved, not_before, not_after, renew_by, 1, status, status_date, "
                   "created_date - 100, key_usage, extended_key_usage FROM certs WHERE CN = ?1",
             name);
-    testOk(run(authnstd, with({"--force"}), client_env("client"), work + "/older.log") != 0,
+    testOk(refused(with({"--force"}), "client", "older.log"),
            "a request is refused when only an older certificate with the same key is flagged");
     const std::string older = " FROM certs WHERE CN = ?1 ORDER BY created_date ASC LIMIT 1";
     testOk(scalar(database, "SELECT renewal_due" + older, name) == 1 &&
                scalar(database, "SELECT renew_by" + older, name) == later,
            "the older certificate is not renewed");
+
+    // A flagged certificate whose renew-by date is its expiry has nothing to extend
+    const std::string newest = " FROM certs WHERE CN = ?1 ORDER BY created_date DESC LIMIT 1";
+    execute(database,
+            "UPDATE certs SET renew_by = not_after, renewal_due = 1 WHERE serial = (SELECT serial" + newest + ")",
+            name);
+    testOk(refused(with({"--force"}), "client", "no-renew-by.log"),
+           "a request is refused when the flagged certificate's renew-by date is its expiry");
+    testOk(scalar(database, "SELECT renew_by - not_after" + newest, name) == 0 &&
+               scalar(database, "SELECT renewal_due" + newest, name) == 1,
+           "a certificate whose renew-by date is its expiry is not renewed in place");
 
     pvacms.stop();
     const int failures = testDone();

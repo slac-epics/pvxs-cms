@@ -30,7 +30,7 @@ Production creation passes those four states through `CreationAdmission::rejectM
 | Newly generated administrator certificate | Reject matching subjects in the four states |
 | Certificate for the PVACMS service | Allow subject overlap; every service keychain carries the same subject |
 | Loading an existing certificate or using `--preload-cert` | `create(record, CreationAdmission::allowSubjectOverlap(), true)` after existing checks |
-| Renewal: a request with a renew-by date, whose newest certificate with the same ordered subject and key is in one of the four states and flagged for renewal or `PENDING_RENEWAL` | Updates the existing serial; does not create another certificate row |
+| Renewal: a request with a renew-by date, whose newest certificate with the same ordered subject and key is in one of the four states, has a renew-by date before its expiry, and is flagged for renewal or `PENDING_RENEWAL` | Updates the existing serial; does not create another certificate row |
 
 Certificate logic maps `CertFactory::allow_duplicates_` to a named admission value; storage neither stores an exemption nor recognizes authenticators. A matching row in one of the four states still blocks a later standard-authenticator creation, regardless of which authenticator issued the earlier certificate. Automatic approval does not grant permission to overlap. `loaded` changes error wording, not admission policy. The serial primary key still applies when subject overlap is allowed.
 

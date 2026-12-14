@@ -243,6 +243,10 @@ void testApprovalAndRenewal() {
     fixture.provider->renew(3, VALID, 0, 470);
     testOk1(fixture.provider->findRenewal(record, record.skid, 2, active, renewed));
     testEq(renewed.serial, uint64_t(3));
+    fixture.provider->renew(3, VALID, newer.not_after, 480);
+    fixture.provider->renew(3, VALID, 0, 490);
+    testOk(!fixture.provider->findRenewal(record, record.skid, 2, active, renewed),
+           "a flagged certificate whose renew-by date is its expiry is not found");
     fixture.provider->touch(1, 500);
     testEq(fixture.provider->status(1).status_date, int64_t(500));
     testEq(fixture.provider->status(1).status, int(VALID));

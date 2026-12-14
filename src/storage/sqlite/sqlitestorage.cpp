@@ -251,6 +251,7 @@ public:
         bindNumber(statement, ":serial", signedSerial(excluded_serial));
         bindStates(statement, states, timeNow());
         if (sqlite3_step(statement) != SQLITE_ROW) return false;
+        if (sqlite3_column_int64(statement, 2) >= sqlite3_column_int64(statement, 1)) return false;
         if (sqlite3_column_int(statement, 4) == 0 && sqlite3_column_int(statement, 3) != PENDING_RENEWAL) return false;
         record.serial = unsignedSerial(sqlite3_column_int64(statement, 0));
         record.not_after = sqlite3_column_int64(statement, 1);
