@@ -133,10 +133,8 @@ void testDefaultAndPersistence() {
     auto provider = openCertificateStorage(file.filename);
     testOk1(!provider->status(1).recorded);
     testEq(provider->validity(1).not_after, int64_t(0));
-    testEq(provider->skid(1), std::string{});
     testEq(provider->commonName(1), std::string{});
     testEq(provider->requestId(1), std::string{});
-    testOk1(!provider->nodeRevoked("01234567"));
 
     auto record = certificate(std::numeric_limits<uint64_t>::max());
     record.not_before = 2200000000LL;
@@ -153,7 +151,6 @@ void testDefaultAndPersistence() {
     testEq(validity.not_before, record.not_before);
     testEq(validity.not_after, record.not_after);
     testEq(validity.renew_by, record.renew_by);
-    testEq(provider->skid(record.serial), record.skid);
     testEq(provider->commonName(record.serial), record.cn);
     provider->storeRequestId(record.serial, "ABCDEFGH12345678", "digest", 123);
     testEq(provider->requestId(record.serial), std::string("ABCDEFGH12345678"));
@@ -197,8 +194,6 @@ void testDuplicatesAndConditions() {
     provider.updateStatus(1, REVOKED, 0, 200, {VALID});
     provider.updateStatus(3, REVOKED, 0, 200, {VALID});
     testOk1(!refuses([&] { provider.create(certificate(4), checked_admission); }));
-    testOk1(provider.nodeRevoked("01234567"));
-    testOk1(!provider.nodeRevoked("ffffffff"));
     testOk1(refuses([&] { provider.updateStatus(1, VALID, 1, 201, active); }));
     testEq(provider.status(1).status, int(REVOKED));
     testEq(provider.status(1).status_date, int64_t(200));
@@ -282,9 +277,7 @@ void testUnavailableTables() {
     const auto record = certificate();
     testOk1(refuses([&] { provider.status(1); }));
     testOk1(refuses([&] { provider.validity(1); }));
-    testEq(provider.skid(1), std::string{});
     testEq(provider.commonName(1), std::string{});
-    testOk1(!provider.nodeRevoked("01234567"));
     testOk1(refuses([&] { provider.previouslyApproved(record); }));
     testOk1(refuses([&] { provider.create(record, checked_admission); }));
     testOk1(sqlite3_get_autocommit(fixture.database));
@@ -301,12 +294,6 @@ void testUnavailableTables() {
     StatusEntry entry;
     testOk1(!provider.next(MonitorSelection::BecomingValid, 100, active, entry));
     testOk1(provider.answerable(100).empty());
-    testOk1(refuses([&] { provider.snapshot(); }));
-    testOk1(refuses([&] { provider.readForSync(1, found_record); }));
-    bool found = false;
-    int status = UNKNOWN;
-    testOk1(!provider.peerStatus(1, found, status));
-    testOk1(!provider.writePeer(record, false));
     testOk1(sqlite3_next_stmt(fixture.database, nullptr) == nullptr);
     fixture.provider.reset();
     execute(fixture.database, "CREATE TABLE still_open(value INTEGER)");
@@ -383,8 +370,8 @@ void testMonitorSelection() {
     testEq(fixture.provider->answerable(1000).size(), size_t(0));
 }
 
-void testListingsAndPeerRecords() {
-    testDiag("Listings retain their order and filters; peer records retain their existing fields");
+void testListings() {
+    testDiag("Listings retain their order and filters");
     NativeDatabase fixture;
     auto first = certificate(1);
     first.not_after = 1050;
@@ -414,35 +401,6 @@ void testListingsAndPeerRecords() {
         });
     }));
     testOk1(sqlite3_next_stmt(fixture.database, nullptr) == nullptr);
-    testEq(fixture.provider->snapshot().size(), size_t(2));
-    Certificate peer;
-    testOk1(fixture.provider->readForSync(1, peer));
-    testEq(peer.ou, first.ou);
-    testOk1(!fixture.provider->readForSync(99, peer));
-    bool found = true;
-    int state = UNKNOWN;
-    testOk1(fixture.provider->peerStatus(99, found, state));
-    testOk1(!found);
-    peer = certificate(std::numeric_limits<uint64_t>::max());
-    peer.cn = "peer";
-    peer.renewal_due = 2;
-    testOk1(fixture.provider->writePeer(peer, false));
-    Certificate stored;
-    testOk1(fixture.provider->readForSync(peer.serial, stored));
-    testEq(stored.serial, peer.serial);
-    testEq(stored.renewal_due, int(2));
-    testEq(listed(*fixture.provider).back().created_date, peer.not_before);
-    peer.not_before = 200;
-    peer.renew_by = 1900;
-    testOk1(fixture.provider->writePeer(peer, true));
-    testEq(fixture.provider->validity(peer.serial).renew_by, int64_t(1900));
-    auto peer_filter = CertFilter::parse("name:peer", 1000);
-    testEq(listed(*fixture.provider, ListView::All, 1000, 0, &peer_filter).front().created_date, int64_t(100));
-    execute(fixture.database, "PRAGMA query_only=ON");
-    peer.status = REVOKED;
-    testOk1(fixture.provider->writePeer(peer, true));
-    testEq(fixture.provider->status(peer.serial).status, int(VALID));
-    execute(fixture.database, "PRAGMA query_only=OFF");
     execute(fixture.database, "DROP TABLE cert_request_ids");
     testOk1(refuses([&] { fixture.provider->storeRequestId(1, "request", "digest", 100); }));
     testOk1(fixture.provider->status(1).recorded);
@@ -810,9 +768,7 @@ public:
     mutable unsigned visits{0};
     RecordedStatus status(uint64_t) const override { return {}; }
     Validity validity(uint64_t) const override { throw std::logic_error("Unexpected read"); }
-    std::string skid(uint64_t) const override { throw std::logic_error("Unexpected read"); }
     std::string commonName(uint64_t) const override { throw std::logic_error("Unexpected read"); }
-    bool nodeRevoked(const std::string &) const override { throw std::logic_error("Unexpected read"); }
     bool previouslyApproved(const Subject &) const override { throw std::logic_error("Unexpected read"); }
     void create(const Certificate &, const CreationAdmission &, bool) override { throw std::logic_error("Unexpected write"); }
     bool findRenewal(const Subject &, uint64_t, const std::vector<int> &, Certificate &) const override { throw std::logic_error("Unexpected read"); }
@@ -831,10 +787,6 @@ public:
     bool next(MonitorSelection, int64_t, const std::vector<int> &, StatusEntry &, int64_t,
               const std::string &) const override { throw std::logic_error("Unexpected read"); }
     std::vector<StatusEntry> answerable(int64_t) const override { throw std::logic_error("Unexpected read"); }
-    std::vector<Certificate> snapshot() const override { throw std::logic_error("Unexpected read"); }
-    bool readForSync(uint64_t, Certificate &) const override { throw std::logic_error("Unexpected read"); }
-    bool peerStatus(uint64_t, bool &, int &) const override { throw std::logic_error("Unexpected read"); }
-    bool writePeer(const Certificate &, bool) override { throw std::logic_error("Unexpected write"); }
 };
 
 void testCallerBoundary() {
@@ -871,7 +823,7 @@ MAIN(testcertstorage) {
         testUnavailableTables();
         testMigration();
         testMonitorSelection();
-        testListingsAndPeerRecords();
+        testListings();
         testConcurrentCreation();
         testAdmissionPolicy();
         testCreationOutcomes();

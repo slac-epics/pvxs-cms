@@ -1,6 +1,6 @@
 # Certificate storage
 
-`CertificateStorage` separates certificate records from their database. The service opens the provider that `PVXS_CMS_STORAGE` compiles in through `openCertificateStorage()` and passes the interface to certificate operations, listings, status monitoring, and existing cluster synchronization.
+`CertificateStorage` separates certificate records from their database. The service opens the provider that `PVXS_CMS_STORAGE` compiles in through `openCertificateStorage()` and passes the interface to certificate operations, listings, and status monitoring.
 
 ## Layout
 
@@ -39,13 +39,12 @@ Each build contains one provider. A value that doesn't name a folder under `src/
 - Missing status records have `recorded=false`; missing validity has zero dates. Missing names and request identifiers are empty strings.
 - Rejected status writes throw `std::runtime_error`. Status and validity preparation failures throw `std::logic_error`; other preparation failures retain each operation's existing false, empty, or exception result.
 - `list()` synchronously visits candidates in creation-date order, with serials breaking ties. Its visitor returns false to stop. The caller applies the complete filter and controls which fields clients receive.
-- Callers retain the existing status-update lock and cluster lock order.
-- Existing peer synchronization uses `snapshot()`, `readForSync()`, `peerStatus()`, and `writePeer()`. `writePeer()` reports successful preparation, including when execution fails; its result does not confirm a committed write.
+- Callers retain the existing status-update lock.
 
 ## Creation and admission
 
-[Creation and admission](admission.md) records caller-selected subject policy, typed creation errors, atomic writes across independent connections, independent-node limits, and existing renewal and peer discrepancies. Subjects are not globally unique, and storage imposes no subject uniqueness constraint or reservation. Schema and authentication/state policy are unchanged.
+[Creation and admission](admission.md) records caller-selected subject policy, typed creation errors, atomic writes across independent connections, the scope of those guarantees, and existing renewal and import discrepancies. Subjects are not globally unique, and storage imposes no subject uniqueness constraint or reservation. Schema and authentication/state policy are unchanged.
 
 ## Verify
 
-Build with `make -j10`, then run `make -C test runtests` from this checkout. Tests that use a database directly build only with their provider; [SQLite certificate storage](sqlite/README.md) lists the SQLite ones. Existing certificate-list, cluster, authenticator, and encrypted-connection tests cover the callers.
+Build with `make -j10`, then run `make -C test runtests` from this checkout. Tests that use a database directly build only with their provider; [SQLite certificate storage](sqlite/README.md) lists the SQLite ones. Existing certificate-list, authenticator, and encrypted-connection tests cover the callers.

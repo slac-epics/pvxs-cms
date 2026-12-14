@@ -2,7 +2,7 @@
 
 Serials must be unique within the issuing authority's authoritative store. Different serials may have identical subjects when certificate or authentication policy allows them. Storage does not impose a universal subject-uniqueness rule or maintain subject reservations.
 
-`CreationAdmission` names the caller's policy at the storage boundary. `CreationError` reports failed creation without assuming rollback succeeded. Schema, authentication/state policy, and renewal, import, and peer rules remain unchanged.
+`CreationAdmission` names the caller's policy at the storage boundary. `CreationError` reports failed creation without assuming rollback succeeded. Schema, authentication/state policy, and renewal and import rules remain unchanged.
 
 ## Existing rules
 
@@ -28,9 +28,8 @@ Production creation passes those four states through `CreationAdmission::rejectM
 | Other verified authenticators, including Kerberos and directory authentication | Allow subject overlap |
 | Newly generated signing-authority certificate | Reject matching subjects in the four states |
 | Newly generated administrator certificate | Reject matching subjects in the four states |
-| Certificate for a PVACMS service node | Allow subject overlap so nodes can share a subject |
+| Certificate for the PVACMS service | Allow subject overlap; every service keychain carries the same subject |
 | Loading an existing certificate or using `--preload-cert` | `create(record, CreationAdmission::allowSubjectOverlap(), true)` after existing checks |
-| Existing peer synchronization | `writePeer()` inserts or updates without the subject duplicate check |
 | Renewal found for the same ordered subject, with `renewal_due != 0` and one of the four states | Updates the existing serial; does not create another certificate row |
 
 Certificate logic maps `CertFactory::allow_duplicates_` to a named admission value; storage neither stores an exemption nor recognizes authenticators. A matching row in one of the four states still blocks a later standard-authenticator creation, regardless of which authenticator issued the earlier certificate. Automatic approval does not grant permission to overlap. `loaded` changes error wording, not admission policy. The serial primary key still applies when subject overlap is allowed.
@@ -51,7 +50,7 @@ The operation returns normally only after commit. Backend failures throw `Creati
 | `SerialConflict` | Certificate insertion failed on the serial primary key |
 | `StorageFailure` | Beginning, querying, writing, or committing failed |
 
-Each error also reports `CreationOutcome::NotCommitted` when no transaction began or rollback is confirmed, otherwise `CreationOutcome::Unconfirmed`. A failed commit followed by automatic transaction closure is conservatively unconfirmed; the provider does not infer a safe outcome from closure alone. A denied or failed rollback is also unconfirmed. These outcomes describe this creation, not independent databases.
+Each error also reports `CreationOutcome::NotCommitted` when no transaction began or rollback is confirmed, otherwise `CreationOutcome::Unconfirmed`. A failed commit followed by automatic transaction closure is conservatively unconfirmed; the provider does not infer a safe outcome from closure alone. A denied or failed rollback is also unconfirmed.
 
 An unconfirmed error is not permission to retry with another serial. Automatic connection recovery and reconciliation are not implemented.
 
@@ -77,15 +76,9 @@ An engine with concurrent writers needs serializable transactions, with complete
 
 Two requests allowing overlap can both commit different serials. With one standard-policy request and one overlap-allowing request, both may commit if the standard request is ordered first; if the overlapping row is in a caller-supplied blocking state before standard admission, the standard request is rejected.
 
-### Independent node databases
+### Scope of the guarantee
 
-A transaction on one node cannot read or lock another node's independent database. Two such nodes can each admit the same subject before synchronization. Each database's serial primary key is also local: two independent databases can each accept the same serial.
-
-Random serial generation reduces collision probability but does not prove cross-node uniqueness. The existing peer path treats an existing serial as an update and does not verify that immutable key and subject fields describe the same certificate.
-
-A strict cross-node serial guarantee or shared standard-authenticator admission requires a shared authoritative database or separate coordination. This extraction adds neither replication nor coordination and does not claim that local transactions provide those guarantees.
-
-Updating an existing serial is legitimate only for the same certificate. A different immutable key or subject must be rejected as a serial collision, not merged into the earlier certificate. The existing peer and import paths do not establish that distinction.
+Admission and the serial constraint hold within one database. A provider that keeps one authority's records in more than one database must make both hold across all of them.
 
 ## Interface notes
 
@@ -94,7 +87,7 @@ Updating an existing serial is legitimate only for the same certificate. A diffe
 - Permission for subject overlap comes from certificate or authentication logic, not an unrestricted client-selected setting.
 - State lists remain caller input; storage does not impose one universal subject policy.
 - In-place renewal updates an existing serial rather than issuing another certificate.
-- Loading/import and peer ingestion retain their existing higher-level rules; they are not newly routed through the standard-authenticator policy.
+- Loading and import retain their existing higher-level rules; they are not newly routed through the standard-authenticator policy.
 
 ## Concurrent-writer checks
 
@@ -104,7 +97,7 @@ Run these through independent connections and separate processes sharing the sam
 
 Error checks interrupt an executing admission query, reject a commit, and deny rollback. They verify typed errors, no unchecked insertion, and an unconfirmed outcome when cleanup cannot be established.
 
-The remaining table includes requirements for future providers; it does not claim that retry, failover, or independent-node coordination is implemented.
+The remaining table includes requirements for future providers; it does not claim that retry is implemented.
 
 | Case | Required result |
 |---|---|
@@ -123,7 +116,7 @@ The remaining table includes requirements for future providers; it does not clai
 | Failure after admission, during unit writes, or before commit | Complete rollback; no partial certificate or units |
 | Duplicate serial, even with subject overlap allowed | The database serial constraint rejects the insert |
 | Serialization failure | The entire transaction, including admission, is evaluated again |
-| Independent database files | Demonstrate the local-only guarantee; do not claim cross-node exclusion |
+| One authority's records kept in more than one database | Admission and the serial constraint hold across all of them |
 
 ## Existing discrepancies requiring separate review
 
@@ -132,13 +125,12 @@ The remaining table includes requirements for future providers; it does not clai
 - `findRenewal()` uses exact subject, the four states, and `renewal_due != 0`, excluding the candidate serial. It uses `LIMIT 1` without ordering and does not select by existing key or certificate usage, so allowed overlaps can make the renewal target ambiguous.
 - Renewal lookup and update are separate calls; the update does not recheck current state. A revocation between them can be overwritten by a stale renewal.
 - Import preserves subject overlap after its current checks; serial insertion still uses the primary key. An already-present serial with a nonzero expiry causes an early return without comparing certificate identity.
-- Peer ingestion neither applies standard creation admission nor carries full ordered units. Its same-serial update can overwrite a different certificate's key or subject, and its result reports statement preparation rather than successful commit.
 
 No behavior is changed here. A follow-up needs a renewal target: an explicit existing serial with authorization to renew it, or a key-based selection rule that rejects multiple matches. Matching any subject is ambiguous when overlaps are allowed, and a key alone is not unique. Treatment of stored `UNKNOWN` also needs an explicit decision before broadening the standard policy to every nonterminal value.
 
 ## Implementation references
 
 - `../pvacms/pvacms.cpp`: `storeCertificate()`, `onCreateCertificate()`, `createCertAuthCertificate()`, `createAdminClientCert()`, `createServerCertificate()`, `insertLoadedCertIfMissing()`, and `getOriginalCert()`.
-- `sqlite/sqlitestorage.cpp`: `matchingSubject()`, `create()`, `findRenewal()`, `updateStatus()`, `renew()`, and `writePeer()`.
+- `sqlite/sqlitestorage.cpp`: `matchingSubject()`, `create()`, `findRenewal()`, `updateStatus()`, and `renew()`.
 - `sqlite/sqliteschema.h` and `sqlite/certsubjectunits.cpp`: stored-state and ordered-subject comparison.
 - `../../test/testcertstorage.cpp`, `../../test/certstoragecreation.h`, and `../../test/testcertstoragewriter.cpp`: admission, renewal, rollback, and concurrent creation through shared connections, independent connections, and separate processes.

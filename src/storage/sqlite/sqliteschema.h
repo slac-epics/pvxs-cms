@@ -163,22 +163,10 @@
     "FROM certs "                     \
     "WHERE serial = :serial"
 
-#define SQL_CERT_SKID_BY_SERIAL       \
-    "SELECT skid "                    \
-    "FROM certs "                     \
-    "WHERE serial = :serial"
-
 #define SQL_CERT_CN_BY_SERIAL         \
     "SELECT CN "                      \
     "FROM certs "                     \
     "WHERE serial = :serial"
-
-#define SQL_CERT_IS_NODE_REVOKED      \
-    "SELECT 1 "                       \
-    "FROM certs "                     \
-    "WHERE skid LIKE :skid_prefix "   \
-    "  AND status = :revoked "        \
-    "LIMIT 1"
 
 #define SQL_CERT_VALIDITY             \
     "SELECT not_before "              \
@@ -262,79 +250,6 @@
 // Appended after the organizational unit comparison, which must sit inside the WHERE clause
 #define SQL_PRIOR_APPROVAL_STATUS_TAIL \
     " ORDER BY status_date DESC LIMIT 1 "
-
-#define SQL_SYNC_SELECT_ALL_CERTS          \
-    "SELECT serial, skid, CN, O, OU, C, "  \
-    "approved, not_before, not_after, "    \
-    "renew_by, renewal_due, "              \
-    "status, status_date "                 \
-    "FROM certs"
-
-#define SQL_SYNC_SELECT_CERT_BY_SERIAL     \
-    "SELECT serial, skid, CN, O, OU, C, "  \
-    "approved, not_before, not_after, "    \
-    "renew_by, renewal_due, "              \
-    "status, status_date "                 \
-    "FROM certs WHERE serial = ?"
-
-#define SQL_SYNC_CHECK_CERT_STATUS         \
-    "SELECT status "                       \
-    "FROM certs "                          \
-    "WHERE serial = :serial"
-
-#define SQL_SYNC_UPDATE_CERT               \
-    "UPDATE certs "                        \
-    "SET skid = :skid"                     \
-    "  , CN = :CN"                         \
-    "  , O = :O"                           \
-    "  , OU = :OU"                         \
-    "  , C = :C"                           \
-    "  , approved = :approved"             \
-    "  , not_before = :not_before"         \
-    "  , not_after = :not_after"           \
-    "  , renew_by = :renew_by"             \
-    "  , renewal_due = :renewal_due"       \
-    "  , status = :status"                 \
-    "  , status_date = :status_date "      \
-    "WHERE serial = :serial"
-
-// A peer does not send a creation time, so the receiving node derives one from the
-// start of validity: the same approximation used for rows written before the column
-// existed. This keeps the exchanged structure unchanged.
-#define SQL_SYNC_INSERT_CERT                    \
-    "INSERT INTO certs ("                       \
-    "     serial,"                              \
-    "     skid,"                                \
-    "     CN,"                                  \
-    "     O,"                                   \
-    "     OU,"                                  \
-    "     C,"                                   \
-    "     approved,"                            \
-    "     not_before,"                          \
-    "     not_after,"                           \
-    "     renew_by,"                            \
-    "     renewal_due,"                         \
-    "     status,"                              \
-    "     status_date,"                         \
-    "     created_date"                         \
-    ") "                                        \
-    "VALUES ("                                  \
-    "     :serial,"                             \
-    "     :skid,"                               \
-    "     :CN,"                                 \
-    "     :O,"                                  \
-    "     :OU,"                                 \
-    "     :C,"                                  \
-    "     :approved,"                           \
-    "     :not_before,"                         \
-    "     :not_after,"                          \
-    "     :renew_by,"                           \
-    "     :renewal_due,"                        \
-    "     :status,"                             \
-    "     :status_date,"                        \
-    "     :not_before"                          \
-    ")"
-
 
 /**
  * The columns every certificate listing reads, and the order every listing returns.

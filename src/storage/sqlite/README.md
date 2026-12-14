@@ -14,6 +14,6 @@ The provider owns its connection and serializes operations on it. `borrowSqliteS
 
 ## Tests
 
-These tests use SQLite directly and build only when `PVXS_CMS_STORAGE=sqlite`: `testcertstorage` with its helper `testcertstoragewriter`, `testsqlitehardening`, `testcertlist`, `testcertfilter`, `testorgunits`, `testcertrequestid`, and `testcluster`. Several also cover database-independent logic.
+These tests use SQLite directly and build only when `PVXS_CMS_STORAGE=sqlite`: `testcertstorage` with its helper `testcertstoragewriter`, `testsqlitehardening`, `testcertlist`, `testcertfilter`, `testorgunits`, and `testcertrequestid`. Several also cover database-independent logic.
 
 `testcertstorage` covers typed errors, interrupted admission, unconfirmed rollback, independent connections and separate Unix processes, failed unit writes and commits, serial conflicts, terminal states, migration, filtering, and monitor selection. Run it from `test/O.<architecture>` so it can start `testcertstoragewriter`.

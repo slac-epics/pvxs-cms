@@ -62,9 +62,7 @@ std::tuple<certstatus_t, time_t> getCertificateStatus(const StoragePtr &certs_db
 void getWorstCertificateStatus(const StoragePtr &certs_db, uint64_t serial,
                                certstatus_t &worst_status, time_t &worst_status_time);
 DbCert getCertificateValidity(const StoragePtr &certs_db, uint64_t serial);
-std::string getCertificateSkid(const StoragePtr &certs_db, uint64_t serial);
 std::string getCertificateCommonName(const StoragePtr &certs_db, uint64_t serial);
-bool isNodeCertRevoked(const StoragePtr &certs_db, const std::string &node_id);
 std::string extractCountryCode(const std::string &locale_str);
 std::string getCountryCode();
 Value getCreatePrototype(const std::vector<pvxs::Member> &response_fields = {});
@@ -83,10 +81,10 @@ void createAdminClientCert(const ConfigCms &config, StoragePtr &certs_db,
                            const ossl_shared_ptr<STACK_OF(X509)> &cert_auth_chain,
                            const std::string &admin_name = "admin");
 void initCertsDatabase(StoragePtr &certs_db, const std::string &db_file);
-int64_t onCreateCertificate(ConfigCms &config, StoragePtr &certs_db, server::WildcardPV &pv,
-                            std::unique_ptr<server::ExecOp> &&op, Value &&args,
-                            const ossl_ptr<EVP_PKEY> &cert_auth_pkey, const ossl_ptr<X509> &cert_auth_cert,
-                            const ossl_shared_ptr<STACK_OF(X509)> &cert_auth_chain, std::string issuer_id);
+void onCreateCertificate(ConfigCms &config, StoragePtr &certs_db, server::WildcardPV &pv,
+                         std::unique_ptr<server::ExecOp> &&op, Value &&args,
+                         const ossl_ptr<EVP_PKEY> &cert_auth_pkey, const ossl_ptr<X509> &cert_auth_cert,
+                         const ossl_shared_ptr<STACK_OF(X509)> &cert_auth_chain, std::string issuer_id);
 bool getPriorApprovalStatus(const StoragePtr &certs_db, const std::string &name, const std::string &country,
                             const std::string &organization, const std::vector<std::string> &units);
 void onGetStatus(const ConfigCms &config, const StoragePtr &certs_db, const std::string &our_issuer_id,

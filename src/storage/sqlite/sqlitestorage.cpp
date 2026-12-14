@@ -34,7 +34,6 @@ namespace storage {
 namespace {
 
 using cms::cert::PENDING_APPROVAL;
-using cms::cert::REVOKED;
 using cms::cert::SqliteStmt;
 using cms::cert::applySqliteHardening;
 using cms::cert::getOrganizationalUnitsClause;
@@ -130,24 +129,6 @@ private:
     bool commit_attempted_{false}, rolled_back_{false};
 };
 
-Certificate syncRecord(sqlite3_stmt *statement) {
-    Certificate record;
-    record.serial = unsignedSerial(sqlite3_column_int64(statement, 0));
-    record.skid = text(statement, 1);
-    record.cn = text(statement, 2);
-    record.o = text(statement, 3);
-    record.ou = text(statement, 4);
-    record.c = text(statement, 5);
-    record.approved = sqlite3_column_int(statement, 6);
-    record.not_before = sqlite3_column_int64(statement, 7);
-    record.not_after = sqlite3_column_int64(statement, 8);
-    record.renew_by = sqlite3_column_int64(statement, 9);
-    record.renewal_due = sqlite3_column_int(statement, 10);
-    record.status = sqlite3_column_int(statement, 11);
-    record.status_date = sqlite3_column_int64(statement, 12);
-    return record;
-}
-
 class SqliteStorage final : public CertificateStorage {
 public:
     explicit SqliteStorage(const std::string &filename) {
@@ -196,21 +177,8 @@ public:
         return result;
     }
 
-    std::string skid(const uint64_t serial) const override {
-        return stringField(SQL_CERT_SKID_BY_SERIAL, serial);
-    }
     std::string commonName(const uint64_t serial) const override {
         return stringField(SQL_CERT_CN_BY_SERIAL, serial);
-    }
-
-    bool nodeRevoked(const std::string &node_id) const override {
-        Lock lock(mutex_);
-        SqliteStmt statement;
-        if (sqlite3_prepare_v2(database_, SQL_CERT_IS_NODE_REVOKED, -1, statement.acquire(), nullptr) != SQLITE_OK)
-            return false;
-        bindText(statement, ":skid_prefix", node_id + "%");
-        sqlite3_bind_int(statement, sqlite3_bind_parameter_index(statement, ":revoked"), REVOKED);
-        return sqlite3_step(statement) == SQLITE_ROW;
     }
 
     bool previouslyApproved(const Subject &subject) const override {
@@ -470,50 +438,6 @@ public:
         return result;
     }
 
-    std::vector<Certificate> snapshot() const override {
-        Lock lock(mutex_);
-        SqliteStmt statement;
-        prepare(statement, SQL_SYNC_SELECT_ALL_CERTS, "Failed to query certs: ");
-        std::vector<Certificate> result;
-        while (sqlite3_step(statement) == SQLITE_ROW) result.push_back(syncRecord(statement));
-        return result;
-    }
-
-    bool readForSync(const uint64_t serial, Certificate &record) const override {
-        Lock lock(mutex_);
-        SqliteStmt statement;
-        if (sqlite3_prepare_v2(database_, SQL_SYNC_SELECT_CERT_BY_SERIAL, -1, statement.acquire(), nullptr) != SQLITE_OK) {
-            throw std::runtime_error(SB() << "Failed to query cert " << signedSerial(serial)
-                                          << ": " << sqlite3_errmsg(database_));
-        }
-        sqlite3_bind_int64(statement, 1, signedSerial(serial));
-        if (sqlite3_step(statement) != SQLITE_ROW) return false;
-        record = syncRecord(statement);
-        return true;
-    }
-
-    bool peerStatus(const uint64_t serial, bool &found, int &state) const override {
-        Lock lock(mutex_);
-        SqliteStmt statement;
-        if (sqlite3_prepare_v2(database_, SQL_SYNC_CHECK_CERT_STATUS, -1, statement.acquire(), nullptr) != SQLITE_OK)
-            return false;
-        bindNumber(statement, ":serial", signedSerial(serial));
-        found = sqlite3_step(statement) == SQLITE_ROW;
-        if (found) state = sqlite3_column_int(statement, 0);
-        return true;
-    }
-
-    bool writePeer(const Certificate &record, const bool exists) override {
-        Lock lock(mutex_);
-        SqliteStmt statement;
-        if (sqlite3_prepare_v2(database_, exists ? SQL_SYNC_UPDATE_CERT : SQL_SYNC_INSERT_CERT,
-                               -1, statement.acquire(), nullptr) != SQLITE_OK)
-            return false;
-        bindCertificate(statement, record);
-        sqlite3_step(statement);
-        return true;
-    }
-
 private:
     bool matchingSubject(const Subject &subject, const std::vector<int> &states) const {
         SqliteStmt statement;
@@ -567,8 +491,6 @@ private:
         bindNumber(statement, ":not_before", record.not_before);
         bindNumber(statement, ":not_after", record.not_after);
         bindNumber(statement, ":renew_by", record.renew_by);
-        const auto renewal_due_parameter = sqlite3_bind_parameter_index(statement, ":renewal_due");
-        if (renewal_due_parameter) sqlite3_bind_int(statement, renewal_due_parameter, record.renewal_due);
         sqlite3_bind_int(statement, sqlite3_bind_parameter_index(statement, ":status"), record.status);
         bindNumber(statement, ":status_date", record.status_date);
     }

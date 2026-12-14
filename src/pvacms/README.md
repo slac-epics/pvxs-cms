@@ -2,9 +2,7 @@
 
 PVACMS is a Certificate Authority for EPICS PVAccess.  It handles certificate
 provisioning, online certificate status (OCSP-like over PVA), revocation,
-approval workflows, and renewal.  With `--cluster-mode`, PVACMS forms a
-self-organizing cluster that replicates certificate operations across all
-members.  Without it, PVACMS runs as a standalone node.
+approval workflows, and renewal.
 
 ## Building
 
@@ -73,13 +71,6 @@ The default PV prefix is `CERT`, configurable with `--cert-pv-prefix`.
 | `CERT:ROOT[:<issuer_id>]` | Get | CA root certificate |
 | `CERT:ISSUER[:<issuer_id>]` | Get | Issuer (intermediate) certificate |
 
-### Cluster (internal)
-
-| PV Name | Type | Description |
-|---------|------|-------------|
-| `CERT:CLUSTER:CTRL:<issuer_id>` | RPC / Monitor | Cluster membership and join |
-| `CERT:CLUSTER:SYNC:<issuer_id>:<node_id>` | Monitor | Per-node certificate database sync |
-
 ## Certificate Lifecycle
 
 | State | Description |
@@ -138,20 +129,6 @@ Duration format: `1y 2M 3w 4d 5h 6m 7s` (components are optional).
 | `--status-validity-mins` | `EPICS_PVACMS_CERT_STATUS_VALIDITY_MINS` | `30` | Status response validity (minutes) |
 | `--status-monitoring-enabled` | `EPICS_PVACMS_CERTS_REQUIRE_SUBSCRIPTION` | `DEFAULT` | Require status subscription (`YES` / `NO` / `DEFAULT`) |
 
-### Cluster
-
-| Flag | Env Var | Default | Description |
-|------|---------|---------|-------------|
-| `--cluster-mode` | — | off | Enable cluster mode for multi-node replication |
-| `--cluster-pv-prefix` | `EPICS_PVACMS_CLUSTER_PV_PREFIX` | `CERT:CLUSTER` | PV prefix for cluster channels |
-| `--cluster-discovery-timeout` | `EPICS_PVACMS_CLUSTER_DISCOVERY_TIMEOUT` | `10` | Join RPC timeout in seconds |
-| `--cluster-bidi-timeout` | `EPICS_PVACMS_CLUSTER_BIDI_TIMEOUT` | `5` | Bidirectional connectivity check timeout in seconds |
-| `--cluster-skip-peer-identity-check` | — | off | Skip TLS peer identity verification (for gateway-mediated topologies) |
-
-The cluster client also reads `EPICS_PVACMS_CLUSTER_NAME_SERVERS` from the
-environment to add TCP name servers for PV discovery through gateways (where
-UDP search is not available).
-
 ### CA Identity
 
 | Flag | Env Var | Default |
@@ -161,36 +138,15 @@ UDP search is not available).
 | `--cert-auth-org-unit` | `EPICS_CERT_AUTH_ORGANIZATIONAL_UNIT` | `EPICS Certificate Authority` |
 | `--cert-auth-country` | `EPICS_CERT_AUTH_COUNTRY` | `US` |
 
-## Clustering
-
-With `--cluster-mode`, PVACMS forms a self-organizing cluster.  On startup each
-node attempts to join an existing cluster via the CTRL PV, located using
-standard PVAccess name resolution (UDP broadcast, `EPICS_PVA_ADDR_LIST`, or
-`EPICS_PVA_NAME_SERVERS`).  No seed lists or manual introductions are needed —
-all nodes sharing the same CA keychain belong to the same cluster.  If no
-cluster is found, the node bootstraps as a sole-node cluster.  Certificate
-operations performed on any node are replicated to all members via the SYNC PV
-protocol.
-
-Full mesh connectivity is preferred but not required.  Partial mesh is
-supported via transitive data forwarding — nodes that cannot directly reach all
-peers use connected intermediaries to relay certificate data through the
-standard SYNC protocol.  Bidirectional connectivity is verified at join time;
-if the responding node cannot reach the joiner, it steps aside so a different
-cluster node can handle the join.
-
-See [CLUSTER.md](CLUSTER.md) for the full clustering design.
-
 ## Access Control
 
 PVACMS uses an EPICS Access Control File (ACF) to restrict operations.  The
-default ACF defines three access security groups:
+default ACF defines one access security group, `DEFAULT`:
 
-| ASG | Controls | Default Access |
-|-----|----------|---------------|
-| `CERT_CREATE` | Certificate creation requests | Open |
-| `CERT_STATUS` | Certificate approval and revocation | Admin only |
-| `CLUSTER` | Cluster join operations | PVACMS service identity only |
+| Operation | Default Access |
+|-----------|---------------|
+| Certificate creation requests | Open |
+| Certificate approval and revocation | Admin only |
 
 ## Version
 

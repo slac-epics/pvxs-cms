@@ -302,28 +302,6 @@ class ConfigCms final : public Config {
     std::vector<std::string> preload_cert_files{};
 
     /**
-     * @brief Prefix for cluster-related PV names.
-     *
-     * Control PV: <prefix>:CTRL:<issuer_id>
-     * Sync PVs:   <prefix>:SYNC:<issuer_id>:<node_id>
-     */
-    bool cluster_mode{false};
-    std::string cluster_pv_prefix = "CERT:CLUSTER";
-
-    /**
-     * @brief Timeout in seconds for cluster discovery.
-     *
-     * When a node starts with a pre-existing CA, it waits this long
-     * to discover an existing cluster before bootstrapping a new one.
-     * Not used when auto-initializing a new CA (bootstrap is immediate).
-     */
-    uint32_t cluster_discovery_timeout_secs = 10;
-
-    uint32_t cluster_bidi_timeout_secs = 5;
-
-    bool cluster_skip_peer_identity_check = false;
-
-    /**
      * @brief How far ahead the expiring certificate view looks, in seconds. Default thirty days.
      *
      * The view takes no parameter - a display tool cannot send one - so the period is the

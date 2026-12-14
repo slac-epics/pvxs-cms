@@ -10,7 +10,6 @@
 #include <sqlite3.h>
 
 #include "certlist.h"
-#include "clusterdiscovery.h"
 #include "sqlitestorage.h"
 
 namespace cms {
@@ -22,19 +21,6 @@ inline std::vector<cert::CertListRow> queryCertList(
     time_t expiry_window, const cert::CertFilter *filter = nullptr, const cert::RootAuthority *root = nullptr) {
     auto provider = storage::borrowSqliteStorage(database);
     return cert::queryCertList(provider.get(), view, issuer, with_request_id, expiry_window, filter, root);
-}
-
-inline pvxs::Value serializeCertsTable(
-    sqlite3 *database, const std::string &node_id, const std::vector<cluster::ClusterMember> &members,
-    const pvxs::Value &prototype = pvxs::Value()) {
-    auto provider = storage::borrowSqliteStorage(database);
-    return cluster::serializeCertsTable(provider.get(), node_id, members, prototype);
-}
-
-inline cluster::SyncMergeResult applySyncSnapshot(
-    sqlite3 *database, epicsMutex &lock, const pvxs::Value &snapshot) {
-    auto provider = storage::borrowSqliteStorage(database);
-    return cluster::applySyncSnapshot(provider.get(), lock, snapshot);
 }
 
 }  // namespace test

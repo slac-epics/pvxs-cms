@@ -207,22 +207,6 @@ testorgunits_SRCS += openssl.cpp
 testorgunits_LIBS += pvxsIoc dbRecStd dbCore ca
 testorgunits_SYS_LIBS += sqlite3
 
-# Test cluster functionality
-TESTS += testcluster
-TESTPROD_HOST += testcluster
-testcluster_SRCS += testcluster.cpp
-testcluster_SRCS += clustertypes.cpp
-testcluster_SRCS += clustersync.cpp
-testcluster_SRCS += clusterctrl.cpp
-testcluster_SRCS += clusterdiscovery.cpp
-testcluster_SRCS += $(STORAGE_PROVIDER_SRCS)
-testcluster_SRCS += certfactory.cpp
-testcluster_SRCS += p12filefactory.cpp
-testcluster_SRCS += certfilefactory.cpp
-testcluster_SRCS += openssl.cpp
-testcluster_LIBS += pvxsIoc dbRecStd dbCore ca
-testcluster_SYS_LIBS += sqlite3
-
 endif # PVXS_CMS_STORAGE
 endif # PVXS_ENABLE_PVACMS
 endif # BASE_3_15

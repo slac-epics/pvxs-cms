@@ -30,7 +30,6 @@ struct Certificate : Subject {
     std::string skid, ou;
     int approved{0};
     int64_t not_before{0}, not_after{0}, renew_by{0};
-    int renewal_due{0};
     int status{0};
     int64_t status_date{0}, created_date{0};
     std::string key_usage, extended_key_usage, request_id;
@@ -95,9 +94,7 @@ public:
 
     virtual RecordedStatus status(uint64_t serial) const = 0;
     virtual Validity validity(uint64_t serial) const = 0;
-    virtual std::string skid(uint64_t serial) const = 0;
     virtual std::string commonName(uint64_t serial) const = 0;
-    virtual bool nodeRevoked(const std::string &node_id) const = 0;
     virtual bool previouslyApproved(const Subject &subject) const = 0;
 
     /** Returns after commit; CreationError reports the failure and whether rollback is confirmed. */
@@ -122,12 +119,6 @@ public:
                       StatusEntry &entry, int64_t status_validity = 0,
                       const std::string &full_skid = {}) const = 0;
     virtual std::vector<StatusEntry> answerable(int64_t now) const = 0;
-
-    virtual std::vector<Certificate> snapshot() const = 0;
-    virtual bool readForSync(uint64_t serial, Certificate &certificate) const = 0;
-    virtual bool peerStatus(uint64_t serial, bool &found, int &state) const = 0;
-    /** Returns whether the peer write prepared, not whether its execution committed. */
-    virtual bool writePeer(const Certificate &certificate, bool exists) = 0;
 };
 
 using StoragePtr = std::unique_ptr<CertificateStorage>;

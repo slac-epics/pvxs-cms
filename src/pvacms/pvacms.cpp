@@ -18,10 +18,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
-#include <chrono>
 #include <exception>
 #include <fstream>
-#include <future>
 #include <iostream>
 #include <list>
 #include <locale>
@@ -68,9 +66,6 @@
 #include "certstatusfactory.h"
 #include "cmsversion.h"
 #include "trustanchors.h"
-#include "clusterctrl.h"
-#include "clusterdiscovery.h"
-#include "clustersync.h"
 #include "configcms.h"
 #include "pvacmsVersion.h"
 #include "openssl.h"
@@ -129,9 +124,6 @@ using cms::cert::KeyPair;
     using cms::cert::EXPIRED;
     using cms::cert::REVOKED;
     using cms::cert::UNKNOWN;
-    using cms::cluster::ClusterController;
-    using cms::cluster::ClusterDiscovery;
-    using cms::cluster::ClusterSyncPublisher;
 
 /** What the authority above this service's certificates is known to be. */
 ocspcertstatus_t ocspStatus();
@@ -382,14 +374,8 @@ std::tuple<certstatus_t, time_t> getCertificateStatus(const StoragePtr &certs_db
     return std::make_tuple(recorded.recorded ? static_cast<certstatus_t>(recorded.status) : UNKNOWN,
                            recorded.recorded ? static_cast<time_t>(recorded.status_date) : now);
 }
-std::string getCertificateSkid(const StoragePtr &certs_db, serial_number_t serial) {
-    return certs_db->skid(serial);
-}
 std::string getCertificateCommonName(const StoragePtr &certs_db, serial_number_t serial) {
     return certs_db->commonName(serial);
-}
-bool isNodeCertRevoked(const StoragePtr &certs_db, const std::string &node_id) {
-    return certs_db->nodeRevoked(node_id);
 }
 DbCert getCertificateValidity(const StoragePtr &certs_db, serial_number_t serial) {
     const auto validity = certs_db->validity(serial);
@@ -598,7 +584,7 @@ void storeRequestId(storage::CertificateStorage *certs_db, const uint64_t serial
  * @param cert_auth_cert_chain the certificate authority certificate chain
  * @param issuer_id the issuer ID to be encoded in the certificate
  */
-int64_t onCreateCertificate(ConfigCms &config,
+void onCreateCertificate(ConfigCms &config,
                          StoragePtr &certs_db,
                          server::WildcardPV &shared_status_pv,
                          std::unique_ptr<server::ExecOp> &&op,
@@ -637,7 +623,7 @@ int64_t onCreateCertificate(ConfigCms &config,
         setValue<uint64_t>(reply, "expiration", 0);
         setValue<std::string>(reply, "cert", pem_string);
         op->reply(reply);
-        return 0;
+        return;
     }
 
     // OK, it looks like we need to generate a certificate then ...
@@ -893,13 +879,11 @@ int64_t onCreateCertificate(ConfigCms &config,
         response_context.cert_auth_pkey = &cert_auth_pkey;
         authenticator->fillCreateResponse(ccr, reply, response_context);
         op->reply(reply);
-        return static_cast<int64_t>(serial);
     } catch (std::exception &e) {
         // For any type of error return an error to the caller
         auto cert_name = NAME_STRING(name, organization);
         log_err_printf(pvacms, "Failed to create certificate for %s: %s\n", cert_name.c_str(), e.what());
         op->error(SB() << "Failed to create certificate for " << cert_name << ": " << e.what());
-        return 0;
     }
 }
 
@@ -1650,9 +1634,6 @@ void createDefaultAdminACF(const ConfigCms &config, const CertData &cert_data) {
                                                              "  - name: CMS_ADMIN\n"
                                                              "    users:\n"
                                                              "      - admin\n"
-                                                             "  - name: CMS_CLUSTER\n"
-                                                             "    users:\n"
-                                                             "      - \"" << config.pvacms_name << "\"\n"
                                                              "\n"
                                                              "# Access security group definitions\n"
                                                              "asgs:\n"
@@ -1667,36 +1648,12 @@ void createDefaultAdminACF(const ConfigCms &config, const CertData &cert_data) {
                                                              "        methods:\n"
                                                              "          - x509\n"
                                                              "        authorities:\n"
-                                                             "          - CMS_AUTH\n"
-                                                             "  - name: CLUSTER\n"
-                                                             "    rules:\n"
-                                                             "      - level: 0\n"
-                                                             "        access: READ\n"
-                                                             "        uags:\n"
-                                                             "          - CMS_CLUSTER\n"
-                                                             "        methods:\n"
-                                                             "          - x509\n"
-                                                             "        authorities:\n"
-                                                             "          - CMS_AUTH\n"
-                                                             "        protocols:\n"
-                                                             "          - TLS\n"
-                                                             "      - level: 1\n"
-                                                             "        access: WRITE\n"
-                                                             "        uags:\n"
-                                                             "          - CMS_CLUSTER\n"
-                                                             "        methods:\n"
-                                                             "          - x509\n"
-                                                             "        authorities:\n"
-                                                             "          - CMS_AUTH\n"
-                                                             "        protocols:\n"
-                                                             "          - TLS"
+                                                             "          - CMS_AUTH"
                                                          << std::endl
                                               : out_file << toACFAuth("CMS_AUTH", cert_data)
                                                           << "\n"
                                                              "\n"
                                                              "UAG(CMS_ADMIN) {admin}\n"
-                                                             "\n"
-                                                             "UAG(CMS_CLUSTER) {\"" << config.pvacms_name << "\"}\n"
                                                              "\n"
                                                              "ASG(DEFAULT) {\n"
                                                              "    RULE(0,READ)\n"
@@ -1704,21 +1661,6 @@ void createDefaultAdminACF(const ConfigCms &config, const CertData &cert_data) {
                                                              "        UAG(CMS_ADMIN)\n"
                                                              "        METHOD(\"x509\")\n"
                                                              "        AUTHORITY(CMS_AUTH)\n"
-                                                             "    }\n"
-                                                             "}\n"
-                                                             "\n"
-                                                             "ASG(CLUSTER) {\n"
-                                                             "    RULE(0,READ) {\n"
-                                                             "        UAG(CMS_CLUSTER)\n"
-                                                             "        METHOD(\"x509\")\n"
-                                                             "        AUTHORITY(CMS_AUTH)\n"
-                                                             "        PROTOCOL(TLS)\n"
-                                                             "    }\n"
-                                                             "    RULE(1,WRITE) {\n"
-                                                             "        UAG(CMS_CLUSTER)\n"
-                                                             "        METHOD(\"x509\")\n"
-                                                             "        AUTHORITY(CMS_AUTH)\n"
-                                                             "        PROTOCOL(TLS)\n"
                                                              "    }\n"
                                                              "}"
                                                          << std::endl;
@@ -2217,7 +2159,7 @@ void createServerCertificate(const ConfigCms &config,
                                            config.getCertPvPrefix(),
                                            NO,
                                            true,
-                                           true,  // allow duplicates: multiple PVACMS nodes share the same subject
+                                           true,  // allow duplicates: every service keychain carries the same subject
                                            cert_auth_cert.get(),
                                            cert_auth_pkey.get(),
                                            cert_auth_chain.get());
@@ -2737,9 +2679,6 @@ timeval statusMonitor(const StatusMonitor &status_monitor_params) {
 
     postUpdatesToNextCertStatusToBecomeInvalid(cert_status_creator, status_monitor_params);
 
-    // No cluster sync here: time-based transitions are computed independently by every node.
-    // Only CCR/admin actions (create, revoke, approve, renew) publish sync snapshots.
-
     log_debug_printf(pvacmsmonitor, "Certificate Monitor Thread Sleep%s", "\n");
     return {};
 }
@@ -2878,21 +2817,6 @@ int readParameters(int argc,
     app.add_option("--cert-pv-prefix",
                    cert_pv_prefix,
                    "Specifies the prefix for all PVs published by this PVACMS.  Default `CERT`");
-    app.add_option("--cluster-pv-prefix",
-                   config.cluster_pv_prefix,
-                   "Prefix for cluster PV names.  Default `CERT:CLUSTER`");
-    app.add_flag("--cluster-mode",
-                config.cluster_mode,
-                "Enable cluster mode for multi-node replication");
-    app.add_option("--cluster-discovery-timeout",
-                   config.cluster_discovery_timeout_secs,
-                   "Seconds to wait for cluster discovery before bootstrapping.  Default 10");
-    app.add_option("--cluster-bidi-timeout",
-                   config.cluster_bidi_timeout_secs,
-                   "Seconds to wait for bidirectional connectivity check during join.  Default 5");
-    app.add_flag("--cluster-skip-peer-identity-check",
-                 config.cluster_skip_peer_identity_check,
-                 "Skip TLS peer identity verification for cluster sync (for gateway-mediated topologies)");
     // Add any parameters for any registered authn methods
     for (auto &authn_entry : AuthRegistry::getRegistry())
         authn_entry.second->addOptions(app, authn_config_map);
@@ -2977,11 +2901,6 @@ int readParameters(int argc,
             << "                                             server by default. Can be overridden in each CCR\n"
             << "        --preload-cert <cert_file> ...       A list of certificate files you want to pre-load on startup\n"
             << "        --status-validity-mins               Set Status Validity Time in Minutes\n"
-            << "        --cluster-mode                        Enable cluster mode for multi-node replication\n"
-            << "        --cluster-pv-prefix <prefix>         Prefix for cluster PV names. Default `CERT:CLUSTER`\n"
-            << "        --cluster-discovery-timeout <secs>   Seconds to wait for cluster discovery. Default 10\n"
-            << "        --cluster-bidi-timeout <secs>        Seconds to wait for bidirectional connectivity check during join. Default 5\n"
-            << "        --cluster-skip-peer-identity-check   Skip TLS peer identity verification for cluster sync\n"
             << "  (-v | --verbose)                           Verbose mode\n"
             << std::endl
             << "admin options:\n"
@@ -3126,9 +3045,6 @@ using cms::cert::PENDING_RENEWAL;
 using cms::cert::EXPIRED;
 using cms::cert::REVOKED;
 using cms::cert::UNKNOWN;
-using cms::cluster::ClusterController;
-using cms::cluster::ClusterDiscovery;
-using cms::cluster::ClusterSyncPublisher;
     using namespace cms;
     using namespace pvxs::server;
 
@@ -3200,9 +3116,8 @@ using cms::cluster::ClusterSyncPublisher;
         // Create this PVACMS server's certificate if it does not already exist
         ensureServerCertificateExists(config, certs_db, cert_auth_cert, cert_auth_pkey, cert_auth_chain);
 
-        // Derive cluster node ID from the server certificate's SKID (first 8 hex chars)
         auto server_cert_data = IdFileFactory::create(config.tls_keychain_file, config.getKeychainPassword())->getCertDataFromFile();
-        auto our_node_id = CertStatus::getSkId(server_cert_data.cert);
+        auto our_skid = CertStatus::getSkId(server_cert_data.cert);
         auto our_serial = CertStatusFactory::getSerialNumber(server_cert_data.cert);
 
         // Preload additional certificates into DB if requested
@@ -3226,26 +3141,6 @@ using cms::cluster::ClusterSyncPublisher;
             log_err_printf(pvacms, "****EXITING****: PVACMS Access Security Policy File Required%s", "\n");
             return 1;
         }
-
-        pvxs::ossl_ptr<EVP_PKEY> cert_auth_pub_key(X509_get_pubkey(cert_auth_cert.get()));
-
-        ASMember as_cluster_member("CLUSTER");
-
-        ClusterSyncPublisher cluster_sync(our_node_id, our_issuer_id,
-                                           config.cluster_pv_prefix,
-                                           certs_db.get(),
-                                           cert_auth_pkey,
-                                           status_update_lock);
-        cluster_sync.skip_peer_identity_check = config.cluster_skip_peer_identity_check;
-
-        ClusterController cluster_ctrl(our_issuer_id,
-                                         our_node_id,
-                                         config.cluster_pv_prefix,
-                                         cert_auth_pkey,
-                                         cert_auth_pub_key,
-                                         cluster_sync,
-                                         as_cluster_member.mem,
-                                         config.cluster_bidi_timeout_secs);
 
         // Create the PVs
         SharedPV create_pv(SharedPV::buildReadonly());
@@ -3292,9 +3187,8 @@ using cms::cluster::ClusterSyncPublisher;
                          cert_auth_chain,
                          &our_issuer_id,
                          &status_pv,
-                         &cluster_sync,
                          &cert_list_views](const SharedPV &, std::unique_ptr<ExecOp> &&op, pvxs::Value &&args) {
-            auto created_serial = onCreateCertificate(config,
+            onCreateCertificate(config,
                                 certs_db,
                                 status_pv,
                                 std::move(op),
@@ -3303,10 +3197,6 @@ using cms::cluster::ClusterSyncPublisher;
                                 cert_auth_cert,
                                 cert_auth_chain,
                                 our_issuer_id);
-            if (created_serial > 0)
-                cluster_sync.publishCertChange(created_serial);
-            else
-                cluster_sync.publishSnapshot();
             cert_list_views.refresh();
         });
 
@@ -3342,8 +3232,6 @@ using cms::cluster::ClusterSyncPublisher;
             pv.close(pv_name);
         });
 
-        std::function<void(const std::string& skid)> check_cms_node_revocation;
-
         // PUT handlers
         status_pv.onPut([&config,
                          &certs_db,
@@ -3351,9 +3239,7 @@ using cms::cluster::ClusterSyncPublisher;
                          &cert_auth_pkey,
                          &cert_auth_cert,
                          &cert_auth_chain,
-                         &cluster_sync,
-                         &cert_list_views,
-                         &check_cms_node_revocation](WildcardPV &pv,
+                         &cert_list_views](WildcardPV &pv,
                                         std::unique_ptr<ExecOp> &&op,
                                         const std::string &pv_name,
                                         const std::list<std::string> &parameters,
@@ -3415,13 +3301,7 @@ using cms::cluster::ClusterSyncPublisher;
                          cert_auth_pkey,
                          cert_auth_cert,
                          cert_auth_chain);
-                cluster_sync.publishCertChange(serial);
                 cert_list_views.refresh();
-                if (check_cms_node_revocation) {
-                    auto skid = getCertificateSkid(certs_db, serial);
-                    if (!skid.empty())
-                        check_cms_node_revocation(skid);
-                }
             } else if (state == "APPROVED") {
                 onApprove(config,
                           certs_db,
@@ -3433,7 +3313,6 @@ using cms::cluster::ClusterSyncPublisher;
                           cert_auth_pkey,
                           cert_auth_cert,
                           cert_auth_chain);
-                cluster_sync.publishCertChange(serial);
                 cert_list_views.refresh();
             } else if (state == "DENIED") {
                 onDeny(config,
@@ -3446,13 +3325,7 @@ using cms::cluster::ClusterSyncPublisher;
                        cert_auth_pkey,
                        cert_auth_cert,
                        cert_auth_chain);
-                cluster_sync.publishCertChange(serial);
                 cert_list_views.refresh();
-                if (check_cms_node_revocation) {
-                    auto skid = getCertificateSkid(certs_db, serial);
-                    if (!skid.empty())
-                        check_cms_node_revocation(skid);
-                }
             } else {
                 op->error(pvxs::SB() << "Invalid certificate state requested: " << state);
             }
@@ -3509,12 +3382,6 @@ using cms::cluster::ClusterSyncPublisher;
 
         pva_server.addSource("__wildcard", wildcard_source);
 
-        if (config.cluster_mode) {
-            cluster_sync.setEnabled(true);
-            pva_server.addSource("syncsrc", cluster_sync.getSource());
-            pva_server.addSource("ctrlsrc", cluster_ctrl.getSource());
-        }
-
         pva_server.addPV(getCertCreatePv(config.getCertPvPrefix()), create_pv)
             .addPV(getCertCreatePv(config.getCertPvPrefix(), our_issuer_id), create_pv)
             .addPV(getCertListPv(config.getCertPvPrefix()), list_pv)
@@ -3526,119 +3393,16 @@ using cms::cluster::ClusterSyncPublisher;
         root_pv.open(root_pv_value);
         issuer_pv.open(issuer_pv_value);
 
-        std::string cluster_status;
-        std::unique_ptr<ClusterDiscovery> cluster_discovery;
-
-        if (config.cluster_mode) {
-            auto cluster_client_config = pva_server.clientConfig();
-            cluster_client_config.tls_keychain_file = config.tls_keychain_file;
-            cluster_client_config.setKeychainPassword(config.getKeychainPassword());
-            if (auto *ns = getenv("EPICS_PVACMS_CLUSTER_NAME_SERVERS")) {
-                std::istringstream iss(ns);
-                std::string entry;
-                while (iss >> entry)
-                    cluster_client_config.nameServers.push_back(entry);
-            }
-            auto cluster_client = cluster_client_config.build();
-
-            cluster_ctrl.verify_bidirectional = [cluster_client](const std::string &sync_pv,
-                                                                  uint32_t timeout_secs) mutable -> bool {
-                auto connected = std::make_shared<std::promise<void>>();
-                auto future = connected->get_future();
-                auto sub = cluster_client.monitor(sync_pv)
-                    .maskConnected(false)
-                    .event([connected](pvxs::client::Subscription &sub) {
-                        try {
-                            while (sub.pop()) {}
-                        } catch (pvxs::client::Connected &) {
-                            try { connected->set_value(); } catch (...) {}
-                        } catch (...) {}
-                    })
-                    .exec();
-                return future.wait_for(std::chrono::seconds(timeout_secs)) == std::future_status::ready;
-            };
-
-            cluster_discovery.reset(new ClusterDiscovery(our_node_id, our_issuer_id,
-                                                config.cluster_pv_prefix,
-                                                config.cluster_discovery_timeout_secs,
-                                                config.cluster_skip_peer_identity_check,
-                                                certs_db.get(),
-                                               cert_auth_pkey,
-                                               cert_auth_pub_key,
-                                               status_update_lock,
-                                               cluster_sync,
-                                               cluster_ctrl,
-                                               std::move(cluster_client)));
-
-            cluster_sync.is_peer_connected = [&cluster_discovery](const std::string &node_id) -> bool {
-                return cluster_discovery && cluster_discovery->isPeerConnected(node_id);
-            };
-
-            check_cms_node_revocation = [&our_node_id, &cluster_ctrl, &cluster_discovery, &cluster_sync, &pva_server](const std::string &skid) {
-                if (skid.size() < 8)
-                    return;
-                auto short_skid = skid.substr(0, 8);
-                if (!cluster_ctrl.isCmsNode(skid))
-                    return;
-                if (short_skid == our_node_id) {
-                    log_err_printf(pvacms, "Own PVACMS certificate has been revoked (SKID: %s), shutting down\n", skid.c_str());
-                    epicsThreadSleep(1.0);
-                    pva_server.interrupt();
-                    return;
-                }
-                for (const auto &m : cluster_ctrl.getMembers()) {
-                    if (m.node_id == short_skid) {
-                        log_err_printf(pvacms, "PVACMS peer certificate revoked, disconnecting peer %s\n", m.node_id.c_str());
-                        cluster_sync.publishSnapshot();
-                        epicsThreadSleep(1.0);
-                        if (cluster_discovery)
-                            cluster_discovery->handleDisconnect(m.node_id);
-                        return;
-                    }
-                }
-            };
-            cluster_discovery->on_node_cert_revoked = check_cms_node_revocation;
-            cluster_ctrl.is_node_revoked = [&certs_db](const std::string &node_id) {
-                return isNodeCertRevoked(certs_db, node_id);
-            };
-        }
-
         if (!is_initialising) {
             auto status_tuple = getCertificateStatus(certs_db, our_serial);
             if (std::get<0>(status_tuple) == REVOKED) {
                 log_err_printf(pvacms, "****EXITING****: Cannot start PVACMS with revoked certificate, SKID: %s\n",
-                               our_node_id.c_str());
+                               our_skid.c_str());
                 return 1;
             }
         }
 
-        if (config.cluster_mode) {
-            cluster_ctrl.initAsSoleNode(our_node_id, cluster_sync.getSyncPvName());
-            cluster_sync.publishSnapshot();
-        }
         pva_server.start();
-
-        if (config.cluster_mode) {
-            if (is_initialising) {
-                log_info_printf(pvacms, "Fresh CA init - bootstrapping as sole cluster node%s", "\n");
-                cluster_status = "Created new cluster";
-            } else {
-                log_info_printf(pvacms, "Attempting to join existing cluster...%s", "\n");
-                auto join_result = cluster_discovery->joinCluster();
-                if (join_result == ClusterDiscovery::JoinResult::Revoked) {
-                    log_err_printf(pvacms, "****EXITING****: This node's PVACMS certificate has been revoked by the cluster\n%s", "");
-                    return 1;
-                } else if (join_result == ClusterDiscovery::JoinResult::Joined) {
-                    cluster_sync.publishSnapshot();
-                    cluster_status = "Joined existing cluster";
-                } else {
-                    log_info_printf(pvacms, "No existing cluster found - remaining sole node%s", "\n");
-                    cluster_status = "Created new cluster (no existing cluster found)";
-                }
-            }
-        } else {
-            cluster_status = "Disabled";
-        }
 
         // Log the effective config
         if (verbose) {
@@ -3672,12 +3436,6 @@ using cms::cluster::ClusterSyncPublisher;
             std::cout << "| Certificate Authority Keychain File   : " << config.cert_auth_keychain_file << std::endl;
             std::cout << "| PVACMS Keychain File                  : " << config.tls_keychain_file << std::endl;
             std::cout << "| PVACMS Access Control File            : " << config.pvacms_acf_filename << std::endl;
-            std::cout << "+---------------------------------------+---------------------------------------"
-                      << std::endl;
-            std::cout << "| Cluster Node ID                       : " << our_node_id << std::endl;
-            std::cout << "| Cluster Sync PV                       : " << cluster_sync.getSyncPvName() << std::endl;
-            std::cout << "| Cluster Ctrl PV                       : " << cluster_ctrl.getCtrlPvName() << std::endl;
-            std::cout << "| Cluster Status                        : " << cluster_status << std::endl;
             std::cout << "+---------------------------------------+---------------------------------------"
                       << std::endl;
             std::cout << "| PVACMS Service Running                |" << std::endl;
