@@ -49,6 +49,9 @@ PVXS_ENABLE_SSLKEYLOGFILE ?= YES
 -include $(TOP)/../CONFIG_SITE.local
 -include $(TOP)/configure/CONFIG_SITE.local
 
+# Certificate storage provider compiled into pvacms: a folder under src/storage
+PVXS_CMS_STORAGE ?= sqlite
+
 # MSVC - skip defining min()/max() macros, enable APIs, and prevent winsock.h
 # WIN32_LEAN_AND_MEAN prevents windows.h from including winsock.h which conflicts with winsock2.h
 USR_CPPFLAGS_WIN32 += -DNOMINMAX -D_WIN32_WINNT=_WIN32_WINNT_VISTA -DNOCRYPT -DWIN32_LEAN_AND_MEAN

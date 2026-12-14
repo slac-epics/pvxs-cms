@@ -139,6 +139,6 @@ No behavior is changed here. A follow-up needs a renewal target: an explicit exi
 ## Implementation references
 
 - `../pvacms/pvacms.cpp`: `storeCertificate()`, `onCreateCertificate()`, `createCertAuthCertificate()`, `createAdminClientCert()`, `createServerCertificate()`, `insertLoadedCertIfMissing()`, and `getOriginalCert()`.
-- `sqlitestorage.cpp`: `matchingSubject()`, `create()`, `findRenewal()`, `updateStatus()`, `renew()`, and `writePeer()`.
-- `sqliteschema.h` and `certsubjectunits.cpp`: stored-state and ordered-subject comparison.
+- `sqlite/sqlitestorage.cpp`: `matchingSubject()`, `create()`, `findRenewal()`, `updateStatus()`, `renew()`, and `writePeer()`.
+- `sqlite/sqliteschema.h` and `sqlite/certsubjectunits.cpp`: stored-state and ordered-subject comparison.
 - `../../test/testcertstorage.cpp`, `../../test/certstoragecreation.h`, and `../../test/testcertstoragewriter.cpp`: admission, renewal, rollback, and concurrent creation through shared connections, independent connections, and separate processes.

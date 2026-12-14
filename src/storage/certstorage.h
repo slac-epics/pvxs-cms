@@ -132,7 +132,7 @@ public:
 
 using StoragePtr = std::unique_ptr<CertificateStorage>;
 
-/** Opens the default SQLite provider with the existing schema and connection settings. */
+/** Opens the provider compiled in by PVXS_CMS_STORAGE; the SQLite provider takes a database file path. */
 StoragePtr openCertificateStorage(const std::string &filename);
 
 }  // namespace storage

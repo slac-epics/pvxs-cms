@@ -1,6 +1,31 @@
 # Certificate storage
 
-`CertificateStorage` separates certificate records from their database. The service opens the SQLite provider through `openCertificateStorage()` and passes the interface to certificate operations, listings, status monitoring, and existing cluster synchronization.
+`CertificateStorage` separates certificate records from their database. The service opens the provider that `PVXS_CMS_STORAGE` compiles in through `openCertificateStorage()` and passes the interface to certificate operations, listings, status monitoring, and existing cluster synchronization.
+
+## Layout
+
+- `certstorage.h`: the database-independent interface. It needs only the C++ standard library and is the only storage header that service code includes.
+- `Makefile`: the fragment that checks `PVXS_CMS_STORAGE` and includes the selected provider's fragment.
+- `admission.md`: certificate creation and admission.
+- `sqlite/`: the SQLite provider, currently the only one. See [SQLite certificate storage](sqlite/README.md).
+
+## Select a provider
+
+`PVXS_CMS_STORAGE` names the provider folder compiled into `pvacms`. `configure/CONFIG_SITE` sets the default, `sqlite`. Override it in `CONFIG_SITE.local` or on the make command line, from a clean tree:
+
+```sh
+make distclean
+make PVXS_CMS_STORAGE=sqlite -j10
+```
+
+Each build contains one provider. A value that doesn't name a folder under `src/storage` with a `Makefile` stops the build and lists the folders that qualify.
+
+## Add a provider
+
+1. Create `src/storage/<provider>/` with sources that implement `CertificateStorage` and define `openCertificateStorage()`.
+2. Add a `Makefile` fragment there that adds the folder to `USR_VPATH` and defines `STORAGE_PROVIDER_SRCS` and `STORAGE_PROVIDER_SYS_LIBS`. `pvacms` compiles and links both. Use `USR_VPATH`, not `SRC_DIRS`: EPICS puts every `SRC_DIRS` folder on the compiler include path.
+3. Keep database headers in the provider folder. Provider folders are not on the service include path, so service code that includes a provider header fails to compile.
+4. Add tests that use the database directly to `test/Makefile` under `ifeq ($(PVXS_CMS_STORAGE),<provider>)`.
 
 ## Interface
 
@@ -14,14 +39,8 @@
 - Missing status records have `recorded=false`; missing validity has zero dates. Missing names and request identifiers are empty strings.
 - Rejected status writes throw `std::runtime_error`. Status and validity preparation failures throw `std::logic_error`; other preparation failures retain each operation's existing false, empty, or exception result.
 - `list()` synchronously visits candidates in creation-date order, with serials breaking ties. Its visitor returns false to stop. The caller applies the complete filter and controls which fields clients receive.
-- The SQLite provider serializes operations on its connection. Callers retain the existing status-update lock and cluster lock order.
+- Callers retain the existing status-update lock and cluster lock order.
 - Existing peer synchronization uses `snapshot()`, `readForSync()`, `peerStatus()`, and `writePeer()`. `writePeer()` reports successful preparation, including when execution fails; its result does not confirm a committed write.
-
-## SQLite provider
-
-SQLite remains the only built-in provider and the default. Database paths, connection settings, schema, migrations, stored states, and existing command options are unchanged. The provider owns its connection; `borrowSqliteStorage()` leaves ownership, initialization, and coordination of external access with the caller.
-
-Database statements, filter compilation, migrations, connection settings, and ordered-unit persistence live in this directory. Filter parsing and matching stay in shared certificate code. The generic interface in `certstorage.h` requires only the C++ standard library. Provider selection, external-module registration, change notifications, and additional database engines are separate work.
 
 ## Creation and admission
 
@@ -29,4 +48,4 @@ Database statements, filter compilation, migrations, connection settings, and or
 
 ## Verify
 
-Build with `make -j10`, then run `make -C test runtests` from this checkout. `testcertstorage` covers typed errors, interrupted admission, unconfirmed rollback, independent connections and separate Unix processes, failed unit writes and commits, serial conflicts, terminal states, migration, filtering, and monitor selection. Run it from `test/O.<architecture>` so it can start `testcertstoragewriter`. Existing certificate-list, cluster, authenticator, and encrypted-connection tests cover the updated callers.
+Build with `make -j10`, then run `make -C test runtests` from this checkout. Tests that use a database directly build only with their provider; [SQLite certificate storage](sqlite/README.md) lists the SQLite ones. Existing certificate-list, cluster, authenticator, and encrypted-connection tests cover the callers.

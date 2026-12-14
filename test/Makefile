@@ -14,15 +14,19 @@ CLI11_BUNDLE   = $(TOP)/bundle/CLI11
 
 PROD_LIBS = pvxs Com
 
-# Tests require PVACMS infrastructure (sqlite3, cert factories, OpenSSL).
+# Tests require PVACMS infrastructure (storage provider, cert factories, OpenSSL).
 # Skip when PVXS_ENABLE_PVACMS=NO (e.g. Windows where sqlite3 is unavailable).
 ifdef BASE_3_15
 ifeq ($(PVXS_ENABLE_PVACMS),YES)
+# Certificate storage provider selected by PVXS_CMS_STORAGE (Makefile fragment)
+include $(STORAGE_DIR)/Makefile
+
 USR_CPPFLAGS += -I$(COMMON_DIR)
 USR_CPPFLAGS += -I$(AUTHN_DIR)
 USR_CPPFLAGS += -I$(AUTHN_STD_DIR)
 USR_CPPFLAGS += -I$(CLI11_BUNDLE)/include
 USR_CPPFLAGS += -I$(STORAGE_DIR)
+USR_CPPFLAGS += -I$(STORAGE_PROVIDER_DIR)
 
 USR_CPPFLAGS += -I$(TOP)/certs -I$(TOP)/bundle/CLI11/include
 USR_CPPFLAGS += -DPVXS_ENABLE_EXPERT_API
@@ -84,12 +88,45 @@ TESTPROD_HOST += testocspstatusmonitor
 testocspstatusmonitor_SRCS += testocspstatusmonitor.cpp
 testocspstatusmonitor_SRCS += ocspstatusmonitor.cpp
 testocspstatusmonitor_LIBS += pvxsIoc dbRecStd dbCore ca
-testocspstatusmonitor_SYS_LIBS += sqlite3
 
 # Test TLS status operations
 TESTS += testtlsstatus
 TESTPROD_HOST += testtlsstatus
 testtlsstatus_SRCS += testtlsstatus.cpp
+
+# Test a keychain holding several trust anchors: which authority mints and which roots the file
+# trusts decided apart, the layout the chain is written in, which anchor is the primary one, and
+# when the anchors are listed
+TESTS += testtrustanchors
+TESTPROD_HOST += testtrustanchors
+testtrustanchors_SRCS += testtrustanchors.cpp
+testtrustanchors_SRCS += auth.cpp
+testtrustanchors_SRCS += ccrmanager.cpp
+testtrustanchors_SRCS += configauthn.cpp
+testtrustanchors_SRCS += certfactory.cpp
+testtrustanchors_SRCS += certfilefactory.cpp
+testtrustanchors_SRCS += p12filefactory.cpp
+testtrustanchors_SRCS += certrequestid.cpp
+testtrustanchors_SRCS += keychainreport.cpp
+testtrustanchors_SRCS += openssl.cpp
+testtrustanchors_LIBS += pvxsIoc dbRecStd dbCore ca
+
+# Test reviewing certificates one at a time: that it writes exactly what was agreed, nothing
+# before the confirmation, nothing that moved underneath, and nothing after a cancel
+TESTS += testcertreview
+TESTPROD_HOST += testcertreview
+testcertreview_SRCS += testcertreview.cpp
+testcertreview_SRCS += certreview.cpp
+testcertreview_SRCS += certfilter.cpp
+testcertreview_SRCS += certrequestid.cpp
+testcertreview_SRCS += certfactory.cpp
+testcertreview_SRCS += certfilefactory.cpp
+testcertreview_SRCS += p12filefactory.cpp
+testcertreview_SRCS += openssl.cpp
+testcertreview_LIBS += pvxsIoc dbRecStd dbCore ca
+
+# Tests that use SQLite directly
+ifeq ($(PVXS_CMS_STORAGE),sqlite)
 
 # Test the certificate request identifier: the identifier itself, the package built around
 # it, the table it is stored in, and the substituted-key case it exists to make visible
@@ -117,10 +154,7 @@ testsqlitehardening_SYS_LIBS += sqlite3
 TESTS += testcertstorage
 TESTPROD_HOST += testcertstorage
 testcertstorage_SRCS += testcertstorage.cpp
-testcertstorage_SRCS += sqlitestorage.cpp
-testcertstorage_SRCS += sqlitefilter.cpp
-testcertstorage_SRCS += sqlitehardening.cpp
-testcertstorage_SRCS += certsubjectunits.cpp
+testcertstorage_SRCS += $(STORAGE_PROVIDER_SRCS)
 testcertstorage_SRCS += certlist.cpp
 testcertstorage_SRCS += certfilter.cpp
 testcertstorage_LIBS += pvxsIoc dbRecStd dbCore ca
@@ -128,10 +162,7 @@ testcertstorage_SYS_LIBS += sqlite3
 
 TESTPROD_HOST += testcertstoragewriter
 testcertstoragewriter_SRCS += testcertstoragewriter.cpp
-testcertstoragewriter_SRCS += sqlitestorage.cpp
-testcertstoragewriter_SRCS += sqlitefilter.cpp
-testcertstoragewriter_SRCS += sqlitehardening.cpp
-testcertstoragewriter_SRCS += certsubjectunits.cpp
+testcertstoragewriter_SRCS += $(STORAGE_PROVIDER_SRCS)
 testcertstoragewriter_SRCS += certfilter.cpp
 testcertstoragewriter_LIBS += pvxsIoc dbRecStd dbCore ca
 testcertstoragewriter_SYS_LIBS += sqlite3
@@ -142,10 +173,7 @@ TESTS += testcertlist
 TESTPROD_HOST += testcertlist
 testcertlist_SRCS += testcertlist.cpp
 testcertlist_SRCS += certlist.cpp
-testcertlist_SRCS += certsubjectunits.cpp
-testcertlist_SRCS += sqlitestorage.cpp
-testcertlist_SRCS += sqlitefilter.cpp
-testcertlist_SRCS += sqlitehardening.cpp
+testcertlist_SRCS += $(STORAGE_PROVIDER_SRCS)
 testcertlist_SRCS += certfilter.cpp
 testcertlist_SRCS += certlistprint.cpp
 testcertlist_LIBS += pvxsIoc dbRecStd dbCore ca
@@ -179,39 +207,6 @@ testorgunits_SRCS += openssl.cpp
 testorgunits_LIBS += pvxsIoc dbRecStd dbCore ca
 testorgunits_SYS_LIBS += sqlite3
 
-# Test a keychain holding several trust anchors: which authority mints and which roots the file
-# trusts decided apart, the layout the chain is written in, which anchor is the primary one, and
-# when the anchors are listed
-TESTS += testtrustanchors
-TESTPROD_HOST += testtrustanchors
-testtrustanchors_SRCS += testtrustanchors.cpp
-testtrustanchors_SRCS += auth.cpp
-testtrustanchors_SRCS += ccrmanager.cpp
-testtrustanchors_SRCS += configauthn.cpp
-testtrustanchors_SRCS += certfactory.cpp
-testtrustanchors_SRCS += certfilefactory.cpp
-testtrustanchors_SRCS += p12filefactory.cpp
-testtrustanchors_SRCS += certrequestid.cpp
-testtrustanchors_SRCS += keychainreport.cpp
-testtrustanchors_SRCS += openssl.cpp
-testtrustanchors_LIBS += pvxsIoc dbRecStd dbCore ca
-testtrustanchors_SYS_LIBS += sqlite3
-
-# Test reviewing certificates one at a time: that it writes exactly what was agreed, nothing
-# before the confirmation, nothing that moved underneath, and nothing after a cancel
-TESTS += testcertreview
-TESTPROD_HOST += testcertreview
-testcertreview_SRCS += testcertreview.cpp
-testcertreview_SRCS += certreview.cpp
-testcertreview_SRCS += certfilter.cpp
-testcertreview_SRCS += certrequestid.cpp
-testcertreview_SRCS += certfactory.cpp
-testcertreview_SRCS += certfilefactory.cpp
-testcertreview_SRCS += p12filefactory.cpp
-testcertreview_SRCS += openssl.cpp
-testcertreview_LIBS += pvxsIoc dbRecStd dbCore ca
-testcertreview_SYS_LIBS += sqlite3
-
 # Test cluster functionality
 TESTS += testcluster
 TESTPROD_HOST += testcluster
@@ -220,10 +215,7 @@ testcluster_SRCS += clustertypes.cpp
 testcluster_SRCS += clustersync.cpp
 testcluster_SRCS += clusterctrl.cpp
 testcluster_SRCS += clusterdiscovery.cpp
-testcluster_SRCS += sqlitestorage.cpp
-testcluster_SRCS += sqlitefilter.cpp
-testcluster_SRCS += sqlitehardening.cpp
-testcluster_SRCS += certsubjectunits.cpp
+testcluster_SRCS += $(STORAGE_PROVIDER_SRCS)
 testcluster_SRCS += certfactory.cpp
 testcluster_SRCS += p12filefactory.cpp
 testcluster_SRCS += certfilefactory.cpp
@@ -231,6 +223,7 @@ testcluster_SRCS += openssl.cpp
 testcluster_LIBS += pvxsIoc dbRecStd dbCore ca
 testcluster_SYS_LIBS += sqlite3
 
+endif # PVXS_CMS_STORAGE
 endif # PVXS_ENABLE_PVACMS
 endif # BASE_3_15
 
@@ -251,7 +244,9 @@ include $(TOP)/configure/RULES
 
 ifdef BASE_3_15
 ifeq ($(EVENT2_HAS_OPENSSL),YES)
+ifeq ($(PVXS_CMS_STORAGE),sqlite)
 testcertstorage$(EXE): | testcertstoragewriter$(EXE)
+endif
 testtlswithcms$(EXE): | cert_auth.p12
 testpvacmsoptions$(EXE): | cert_auth.p12
 # reads client1.p12 and client2.p12, so the generated fixtures must exist first
