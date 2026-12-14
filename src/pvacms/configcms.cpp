@@ -6,7 +6,6 @@
 
 #include "configcms.h"
 
-#include <envDefs.h>
 #include <osiFileName.h>
 
 #include <pvxs/log.h>
