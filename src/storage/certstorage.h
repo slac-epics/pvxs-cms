@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -53,6 +54,40 @@ struct StatusEntry {
 enum class ListView { All, PendingApproval, Expiring };
 enum class MonitorSelection { BecomingValid, Expiring, RenewalDue, RenewalHint, StatusRefresh };
 
+/** Carries the subject condition selected by certificate or authentication logic. */
+class CreationAdmission {
+public:
+    static CreationAdmission allowSubjectOverlap() { return CreationAdmission(true, {}); }
+    /** An empty state list checks every stored state. */
+    static CreationAdmission rejectMatchingSubjectIn(const std::vector<int> &states) {
+        return CreationAdmission(false, states);
+    }
+    bool allowsSubjectOverlap() const { return allow_overlap_; }
+    const std::vector<int> &blockingStates() const { return states_; }
+
+private:
+    CreationAdmission(bool allow_overlap, const std::vector<int> &states)
+        : allow_overlap_(allow_overlap), states_(states) {}
+    bool allow_overlap_;
+    std::vector<int> states_;
+};
+
+enum class CreationFailure { SubjectRejected, SerialConflict, StorageFailure };
+enum class CreationOutcome { NotCommitted, Unconfirmed };
+
+/** Reports creation failure without claiming an unconfirmed transaction was rolled back. */
+class CreationError final : public std::runtime_error {
+public:
+    CreationError(CreationFailure failure, CreationOutcome outcome, const std::string &message)
+        : std::runtime_error(message), failure_(failure), outcome_(outcome) {}
+    CreationFailure failure() const { return failure_; }
+    CreationOutcome outcome() const { return outcome_; }
+
+private:
+    CreationFailure failure_;
+    CreationOutcome outcome_;
+};
+
 /** Certificate persistence without database handles, statements, signing keys, or network messages. */
 class CertificateStorage {
 public:
@@ -65,10 +100,9 @@ public:
     virtual bool nodeRevoked(const std::string &node_id) const = 0;
     virtual bool previouslyApproved(const Subject &subject) const = 0;
 
-    virtual void checkDuplicates(const Subject &subject, const std::vector<int> &states) const = 0;
-    /** Commits the certificate and its ordered subject units together, or leaves neither. */
-    virtual void create(const Certificate &certificate, bool allow_duplicates,
-                        const std::vector<int> &duplicate_states, bool loaded = false) = 0;
+    /** Returns after commit; CreationError reports the failure and whether rollback is confirmed. */
+    virtual void create(const Certificate &certificate, const CreationAdmission &admission,
+                        bool loaded = false) = 0;
     virtual bool findRenewal(const Subject &subject, uint64_t excluded_serial,
                              const std::vector<int> &states, Certificate &certificate) const = 0;
     virtual void updateStatus(uint64_t serial, int state, int approval, int64_t now,

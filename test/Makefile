@@ -126,6 +126,16 @@ testcertstorage_SRCS += certfilter.cpp
 testcertstorage_LIBS += pvxsIoc dbRecStd dbCore ca
 testcertstorage_SYS_LIBS += sqlite3
 
+TESTPROD_HOST += testcertstoragewriter
+testcertstoragewriter_SRCS += testcertstoragewriter.cpp
+testcertstoragewriter_SRCS += sqlitestorage.cpp
+testcertstoragewriter_SRCS += sqlitefilter.cpp
+testcertstoragewriter_SRCS += sqlitehardening.cpp
+testcertstoragewriter_SRCS += certsubjectunits.cpp
+testcertstoragewriter_SRCS += certfilter.cpp
+testcertstoragewriter_LIBS += pvxsIoc dbRecStd dbCore ca
+testcertstoragewriter_SYS_LIBS += sqlite3
+
 # Test the certificate listing: the rendering a control room display depends on, and
 # that the served result really is a normative table so a display needs no support for it
 TESTS += testcertlist
@@ -241,6 +251,7 @@ include $(TOP)/configure/RULES
 
 ifdef BASE_3_15
 ifeq ($(EVENT2_HAS_OPENSSL),YES)
+testcertstorage$(EXE): | testcertstoragewriter$(EXE)
 testtlswithcms$(EXE): | cert_auth.p12
 testpvacmsoptions$(EXE): | cert_auth.p12
 # reads client1.p12 and client2.p12, so the generated fixtures must exist first

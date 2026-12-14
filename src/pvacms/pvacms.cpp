@@ -458,17 +458,12 @@ certstatus_t storeCertificate(const StoragePtr &certs_db, CertFactory &cert_fact
     record.created_date = now;
     record.key_usage = cert_factory.key_usage_;
     record.extended_key_usage = cert_factory.extended_key_usage_;
-    certs_db->create(record, cert_factory.allow_duplicates_, {VALID, PENDING_APPROVAL, PENDING_RENEWAL, PENDING});
+    const auto admission = cert_factory.allow_duplicates_
+                               ? storage::CreationAdmission::allowSubjectOverlap()
+                               : storage::CreationAdmission::rejectMatchingSubjectIn(
+                                     {VALID, PENDING_APPROVAL, PENDING_RENEWAL, PENDING});
+    certs_db->create(record, admission);
     return effective_status;
-}
-void checkForDuplicates(const StoragePtr &certs_db, const CertFactory &cert_factory) {
-    if (cert_factory.allow_duplicates_) return;
-    storage::Subject subject;
-    subject.cn = cert_factory.name_;
-    subject.o = cert_factory.org_;
-    subject.units = cert_factory.org_unit_;
-    subject.c = cert_factory.country_;
-    certs_db->checkDuplicates(subject, {VALID, PENDING_APPROVAL, PENDING_RENEWAL, PENDING});
 }
 /**
  * @brief The function that does the actual certificate creation in PVACMS
@@ -2076,7 +2071,7 @@ static void insertLoadedCertIfMissing(const ConfigCms &config,
     record.created_date = not_before;
     record.key_usage = usageStringFromCert(cert.get(), NID_key_usage);
     record.extended_key_usage = usageStringFromCert(cert.get(), NID_ext_key_usage);
-    certs_db->create(record, true, {}, true);
+    certs_db->create(record, storage::CreationAdmission::allowSubjectOverlap(), true);
     std::cout << "Pre-loaded Certificate  : " << status_uri << " : " << cn  << std::endl;
 }
 

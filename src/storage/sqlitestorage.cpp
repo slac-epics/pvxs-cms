@@ -103,18 +103,31 @@ public:
             throw std::runtime_error(SB() << "Failed to begin a database transaction: " << sqlite3_errmsg(database_));
     }
     ~Transaction() {
-        if (!committed_) sqlite3_exec(database_, "ROLLBACK", nullptr, nullptr, nullptr);
+        if (!committed_ && !rolled_back_) rollback();
     }
     Transaction(const Transaction &) = delete;
     Transaction &operator=(const Transaction &) = delete;
     void commit() {
+        commit_attempted_ = true;
         if (sqlite3_exec(database_, "COMMIT", nullptr, nullptr, nullptr) != SQLITE_OK)
             throw std::runtime_error(SB() << "Failed to commit a database transaction: " << sqlite3_errmsg(database_));
         committed_ = true;
     }
+    bool rollback() noexcept {
+        if (committed_) return false;
+        if (rolled_back_) return true;
+        if (sqlite3_get_autocommit(database_)) {
+            rolled_back_ = !commit_attempted_;
+        } else {
+            rolled_back_ = sqlite3_exec(database_, "ROLLBACK", nullptr, nullptr, nullptr) == SQLITE_OK
+                           && sqlite3_get_autocommit(database_);
+        }
+        return rolled_back_;
+    }
 private:
     sqlite3 *database_;
     bool committed_{false};
+    bool commit_attempted_{false}, rolled_back_{false};
 };
 
 Certificate syncRecord(sqlite3_stmt *statement) {
@@ -211,42 +224,50 @@ public:
         return sqlite3_step(statement) == SQLITE_ROW && sqlite3_column_int(statement, 0) == 1;
     }
 
-    void checkDuplicates(const Subject &subject, const std::vector<int> &states) const override {
+    void create(const Certificate &record, const CreationAdmission &admission, const bool loaded) override {
         Lock lock(mutex_);
-        SqliteStmt statement;
-        const auto sql = std::string(SQL_DUPS_SUBJECT)
-                         + getOrganizationalUnitsClause(subject.units) + statesClause(states);
-        if (sqlite3_prepare_v2(database_, sql.c_str(), -1, statement.acquire(), nullptr) != SQLITE_OK)
-            throw std::runtime_error("Failed to prepare statement");
-        bindSubject(statement, subject);
-        bindStates(statement, states, timeNow());
-        if (sqlite3_step(statement) == SQLITE_ROW && sqlite3_column_int(statement, 0) > 0)
-            throw std::runtime_error(SB() << "Duplicate Certificate Subject: cn=" << subject.cn
-                                          << ", o=" << subject.o
-                                          << ", ou=" << cms::cert::joinOrganizationalUnits(subject.units)
-                                          << ", c=" << subject.c);
-    }
-
-    void create(const Certificate &record, const bool allow_duplicates,
-                const std::vector<int> &duplicate_states, const bool loaded) override {
-        Lock lock(mutex_);
-        Transaction transaction(database_);
-        if (!allow_duplicates) checkDuplicates(record, duplicate_states);
-        SqliteStmt statement;
-        if (sqlite3_prepare_v2(database_, SQL_CREATE_CERT, -1, statement.acquire(), nullptr) != SQLITE_OK)
-            throw std::runtime_error(SB() << (loaded ? "Failed to prepare insert for loaded certificate: "
-                                                     : "Failed to create certificate: ") << sqlite3_errmsg(database_));
-        bindCertificate(statement, record);
-        bindNumber(statement, ":created_date", record.created_date);
-        bindText(statement, ":key_usage", record.key_usage);
-        bindText(statement, ":extended_key_usage", record.extended_key_usage);
-        const auto result = sqlite3_step(statement);
-        statement.reset();
-        if (result != SQLITE_OK && result != SQLITE_DONE)
-            throw std::runtime_error(SB() << (loaded ? "Failed to insert loaded certificate into DB: "
-                                                     : "Failed to create certificate: ") << sqlite3_errmsg(database_));
-        storeSubjectUnits(database_, signedSerial(record.serial), record.units);
-        transaction.commit();
+        bool started = false;
+        try {
+            Transaction transaction(database_);
+            started = true;
+            auto failure = CreationFailure::StorageFailure;
+            try {
+                if (!admission.allowsSubjectOverlap() && matchingSubject(record, admission.blockingStates())) {
+                    failure = CreationFailure::SubjectRejected;
+                    throw std::runtime_error(SB() << "Duplicate Certificate Subject: cn=" << record.cn
+                                                  << ", o=" << record.o
+                                                  << ", ou=" << cms::cert::joinOrganizationalUnits(record.units)
+                                                  << ", c=" << record.c);
+                }
+                SqliteStmt statement;
+                if (sqlite3_prepare_v2(database_, SQL_CREATE_CERT, -1, statement.acquire(), nullptr) != SQLITE_OK)
+                    throw std::runtime_error(SB() << (loaded ? "Failed to prepare insert for loaded certificate: "
+                                                             : "Failed to create certificate: ") << sqlite3_errmsg(database_));
+                bindCertificate(statement, record);
+                bindNumber(statement, ":created_date", record.created_date);
+                bindText(statement, ":key_usage", record.key_usage);
+                bindText(statement, ":extended_key_usage", record.extended_key_usage);
+                const auto result = sqlite3_step(statement);
+                const auto native_error = sqlite3_extended_errcode(database_);
+                statement.reset();
+                if (result != SQLITE_OK && result != SQLITE_DONE) {
+                    if (native_error == SQLITE_CONSTRAINT_PRIMARYKEY || native_error == SQLITE_CONSTRAINT_ROWID)
+                        failure = CreationFailure::SerialConflict;
+                    throw std::runtime_error(SB() << (loaded ? "Failed to insert loaded certificate into DB: "
+                                                             : "Failed to create certificate: ") << sqlite3_errmsg(database_));
+                }
+                storeSubjectUnits(database_, signedSerial(record.serial), record.units);
+                transaction.commit();
+            } catch (const std::exception &error) {
+                const auto outcome = transaction.rollback() ? CreationOutcome::NotCommitted : CreationOutcome::Unconfirmed;
+                throw CreationError(failure, outcome, error.what());
+            }
+        } catch (const CreationError &) {
+            throw;
+        } catch (const std::exception &error) {
+            throw CreationError(CreationFailure::StorageFailure,
+                                started ? CreationOutcome::Unconfirmed : CreationOutcome::NotCommitted, error.what());
+        }
     }
 
     bool findRenewal(const Subject &subject, const uint64_t excluded_serial,
@@ -494,6 +515,19 @@ public:
     }
 
 private:
+    bool matchingSubject(const Subject &subject, const std::vector<int> &states) const {
+        SqliteStmt statement;
+        const auto sql = std::string(SQL_DUPS_SUBJECT)
+                         + getOrganizationalUnitsClause(subject.units) + statesClause(states);
+        if (sqlite3_prepare_v2(database_, sql.c_str(), -1, statement.acquire(), nullptr) != SQLITE_OK)
+            throw std::runtime_error("Failed to prepare statement");
+        bindSubject(statement, subject);
+        bindStates(statement, states, timeNow());
+        if (sqlite3_step(statement) != SQLITE_ROW)
+            throw std::runtime_error(SB() << "Failed to check certificate subject: " << sqlite3_errmsg(database_));
+        return sqlite3_column_int(statement, 0) > 0;
+    }
+
     struct CloseDatabase {
         void operator()(sqlite3 *database) const {
             if (database) sqlite3_close(database);

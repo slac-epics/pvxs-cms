@@ -45,7 +45,6 @@ public:
           cert_auth_cert_chain_(cert_auth_chain) {}
 };
 
-void checkForDuplicates(const StoragePtr &certs_db, const CertFactory &cert_factory);
 CertData createCertAuthCertificate(const ConfigCms &config, StoragePtr &certs_db, const std::shared_ptr<KeyPair> &key_pair);
 ossl_ptr<X509> createCertificate(StoragePtr &certs_db, CertFactory &cert_factory);
 std::string createCertificatePemString(StoragePtr &certs_db, CertFactory &cert_factory);
