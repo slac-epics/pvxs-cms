@@ -302,6 +302,28 @@ struct Tester {
         }
     }
 
+    // A certificate under a revoked authority is signed as revoked and reported as
+    // AUTHORITY_REVOKED, and an update carrying that pair is accepted.
+    void authorityRevokedStatus() const {
+        testShow() << __func__;
+        try {
+            const CertStatusFactory creator(cert_auth.cert.cert, cert_auth.cert.pkey, cert_auth.cert.chain, 0,
+                                            STATUS_VALID_FOR_SECS, OCSP_CERTSTATUS_REVOKED);
+            const auto sent = creator.createPVACertificateStatus(client1.cert.cert, VALID, now, revocation_date.t,
+                                                                CertDate{}, false);
+            testEq(sent.status.i, AUTHORITY_REVOKED);
+            testEq(sent.ocsp_status.i, OCSP_CERTSTATUS_REVOKED);
+            auto update = CertStatus::getStatusPrototype();
+            update["value.index"] = sent.status.i;
+            auto ocsp_bytes = shared_array<const uint8_t>(sent.ocsp_bytes.begin(), sent.ocsp_bytes.end());
+            update["ocsp_response"] = ocsp_bytes.freeze();
+            const PVACertificateStatus received(update, client1.cert.trusted_store.get());
+            testEq(received.status.i, AUTHORITY_REVOKED);
+        } catch (std::exception &e) {
+            testFail("AUTHORITY_REVOKED status update refused: %s", e.what());
+        }
+    }
+
     void makeStatusRequest() {
         testShow() << __func__;
         try {
@@ -347,7 +369,7 @@ struct Tester {
 }  // namespace
 
 MAIN(testtlsstatus) {
-    testPlan(124);
+    testPlan(127);
 
     // The layout itself, asserted against a literal. A round trip through format and
     // parse uses the same layout on both sides and passes whatever that layout is, so
@@ -495,6 +517,7 @@ MAIN(testtlsstatus) {
     tester->parse();
     tester->makeStatusResponses();
     tester->testStatusConversions();
+    tester->authorityRevokedStatus();
     tester->makeStatusRequest();
     delete tester;
     cleanup_for_valgrind();

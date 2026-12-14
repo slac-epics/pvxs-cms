@@ -1168,7 +1168,8 @@ struct PVACertificateStatus final : OCSPStatus {
      */
     bool selfConsistent() const {
         return (ocsp_status == OCSP_CERTSTATUS_UNKNOWN && !(status == VALID || status == REVOKED)) ||
-               (ocsp_status == OCSP_CERTSTATUS_REVOKED && status == REVOKED) || (ocsp_status == OCSP_CERTSTATUS_GOOD && status == VALID);
+               (ocsp_status == OCSP_CERTSTATUS_REVOKED && (status == REVOKED || status == AUTHORITY_REVOKED)) ||
+               (ocsp_status == OCSP_CERTSTATUS_GOOD && status == VALID);
     }
 };
 
