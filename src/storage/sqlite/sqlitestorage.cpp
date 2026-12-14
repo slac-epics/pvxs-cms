@@ -19,7 +19,6 @@
 #include "certfilter.h"
 #include "certstatus.h"
 #include "certsubjectunits.h"
-#include "ownedptr.h"
 #include "sqlitefilter.h"
 #include "sqlitehardening.h"
 #include "sqliteschema.h"

@@ -14,9 +14,7 @@
 
 #include <algorithm>
 #include <cctype>
-#include <condition_variable>
 #include <cstdlib>
-#include <cstring>
 #include <ctime>
 #include <exception>
 #include <fstream>
@@ -26,24 +24,18 @@
 #include <memory>
 #include <random>
 #include <regex>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
-#include <set>
-#include <thread>
 #include <tuple>
-#include <set>
 #include <vector>
 
-#include <epicsGetopt.h>
 #include <epicsTime.h>
-#include <epicsVersion.h>
 #include <dbBase.h>
 
 #include <openssl/asn1.h>
 #include <openssl/bio.h>
-#include <openssl/ocsp.h>
-#include <openssl/pem.h>
 #include <openssl/x509.h>
 
 #include <pvxs/client.h>
