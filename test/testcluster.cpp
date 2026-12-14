@@ -25,18 +25,19 @@
 #include "clusterdiscovery.h"
 #include "ownedptr.h"
 #include "pvacmsVersion.h"
+#include "sqlitestoragefixture.h"
 
 using namespace pvxs;
 using namespace cms;
 using namespace cms::cert;
 using namespace cms::auth;
-using cms::cluster::applySyncSnapshot;
+using cms::test::applySyncSnapshot;
 using cms::cluster::CertUpdate;
 using cms::cluster::ClusterController;
 using cms::cluster::ClusterDiscovery;
 using cms::cluster::ClusterMember;
 using cms::cluster::ClusterSyncPublisher;
-using cms::cluster::serializeCertsTable;
+using cms::test::serializeCertsTable;
 
 namespace {
 
@@ -1174,7 +1175,8 @@ void testIsCmsNode() {
     auto key = generateTestKey();
     epicsMutex lock;
     TestDb db;
-    ClusterSyncPublisher sync("node1", "issuer1", "CERT:CLUSTER", db.get(), key, lock);
+    auto storage = cms::storage::borrowSqliteStorage(db.get());
+    ClusterSyncPublisher sync("node1", "issuer1", "CERT:CLUSTER", storage.get(), key, lock);
     ClusterController ctrl("issuer1", "node1", "CERT:CLUSTER", key, key, sync, nullptr);
 
     ctrl.initAsSoleNode("aabbccdd", "CERT:CLUSTER:SYNC:issuer1:aabbccdd");

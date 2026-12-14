@@ -20,6 +20,7 @@
 
 #include "certfactory.h"
 #include "certrequestid.h"
+#include "sqliteschema.h"
 // The table and its statements live with the feature, in certrequestid.h
 
 using namespace pvxs;

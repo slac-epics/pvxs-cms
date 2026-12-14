@@ -12,8 +12,6 @@
 
 #include "certdate.h"
 #include "certstatus.h"
-#include "certsubjectunits.h"
-#include "sqlitestmt.h"
 
 namespace cms {
 namespace cert {
@@ -37,44 +35,15 @@ const ColumnSpec kColumns[] = {
     {certlistcol::kRenewBy, "Renew by"},
 };
 
-/** Reads a text column, giving an empty string where the database holds null. */
-std::string columnText(sqlite3_stmt *statement, const int column) {
-    const auto *text = sqlite3_column_text(statement, column);
-    return text ? reinterpret_cast<const char *>(text) : "";
-}
-
 /** Renders a stored time as the fixed-width year-first string every date column carries. */
 std::string renderDate(const time_t when) { return when ? CertDate(when).s : std::string{}; }
 
-/** What the certificates table records about one certificate, where it holds one at all. */
-struct RecordedStatus {
-    bool recorded{false};
-    certstatus_t status{UNKNOWN};
-    time_t status_date{0};
-    time_t renew_by{0};
-};
-
-/**
- * Read back what this manager recorded about the certificate with this serial.
- *
- * Asked by serial and outside the listing query, because the caller needs the answer for the
- * trust anchor whether or not the view and the filter let the anchor's own row through.
- */
-RecordedStatus recordedStatus(sqlite3 *const certs_db, const uint64_t serial) {
-    RecordedStatus recorded;
-    SqliteStmt statement;
-    if (sqlite3_prepare_v2(certs_db, SQL_GET_CERT_STATUS, -1, statement.acquire(), nullptr) != SQLITE_OK) {
-        throw std::runtime_error(SB() << "Failed to prepare the trust anchor read: " << sqlite3_errmsg(certs_db));
+storage::RecordedStatus recordedStatus(storage::CertificateStorage *store, const uint64_t serial) {
+    try {
+        return store->status(serial);
+    } catch (const std::logic_error &error) {
+        throw std::runtime_error(error.what());
     }
-    sqlite3_bind_int64(statement, sqlite3_bind_parameter_index(statement, ":serial"),
-                       static_cast<sqlite3_int64>(serial));
-    if (sqlite3_step(statement) == SQLITE_ROW) {
-        recorded.recorded = true;
-        recorded.status = static_cast<certstatus_t>(sqlite3_column_int(statement, 0));
-        recorded.status_date = static_cast<time_t>(sqlite3_column_int64(statement, 1));
-        recorded.renew_by = static_cast<time_t>(sqlite3_column_int64(statement, 2));
-    }
-    return recorded;
 }
 
 }  // namespace
@@ -146,125 +115,43 @@ std::vector<std::string> certListColumns(const bool with_request_id) {
     return names;
 }
 
-std::vector<CertListRow> queryCertList(sqlite3 *const certs_db, const CertListView view, const std::string &issuer_id,
-                                       const bool with_request_id, const time_t expiry_window_secs,
-                                       const CertFilter *const filter, const RootAuthority *const root) {
-    // A filter naming another certificate authority cannot match a row here, so say so rather
-    // than run a query that cannot return one.
+std::vector<CertListRow> queryCertList(storage::CertificateStorage *certs_db, const CertListView view,
+                                       const std::string &issuer_id, const bool with_request_id,
+                                       const time_t expiry_window_secs, const CertFilter *filter,
+                                       const RootAuthority *root) {
     if (filter && !filter->possibleFor(issuer_id)) return {};
-
-    std::string sql_text;
-    switch (view) {
-        case CertListView::PendingApproval:
-            sql_text = SQL_LIST_CERTS_COLUMNS "WHERE c.status = :pending_approval ";
-            break;
-        case CertListView::Expiring:
-            sql_text = SQL_LIST_CERTS_COLUMNS "WHERE c.not_after >= :now AND c.not_after <= :window_end ";
-            break;
-        case CertListView::All:
-        default:
-            sql_text = SQL_LIST_CERTS_COLUMNS;
-            break;
-    }
-
-    // The filter's condition narrows what comes back. It may only widen relative to the whole
-    // expression, so the pass below is what actually decides.
-    if (filter && !filter->whereClause().empty() && filter->whereClause() != "1") {
-        sql_text += (view == CertListView::All ? "WHERE " : "AND ") + filter->whereClause() + " ";
-    }
-    sql_text += SQL_LIST_CERTS_ORDER;
-    const char *const sql = sql_text.c_str();
-
-    SqliteStmt statement;
-    if (sqlite3_prepare_v2(certs_db, sql, -1, statement.acquire(), nullptr) != SQLITE_OK) {
-        throw std::runtime_error(SB() << "Failed to prepare the certificate listing: " << sqlite3_errmsg(certs_db));
-    }
-
-    if (view == CertListView::PendingApproval) {
-        sqlite3_bind_int(statement, sqlite3_bind_parameter_index(statement, ":pending_approval"), PENDING_APPROVAL);
-    } else if (view == CertListView::Expiring) {
-        const auto now = timeNow();
-        sqlite3_bind_int64(statement, sqlite3_bind_parameter_index(statement, ":now"), now);
-        sqlite3_bind_int64(statement, sqlite3_bind_parameter_index(statement, ":window_end"), now + expiry_window_secs);
-    }
-
-    // The filter's values, bound in the order its condition uses them. Positional parameters
-    // start after the named ones the view itself uses.
-    if (filter) {
-        int position = sqlite3_bind_parameter_count(statement) - static_cast<int>(filter->bindings().size());
-        for (const auto &value : filter->bindings()) {
-            ++position;
-            switch (value.kind) {
-                case FilterValueKind::Text:
-                case FilterValueKind::Regex:
-                    sqlite3_bind_text(statement, position, value.text.c_str(), -1, SQLITE_TRANSIENT);
-                    break;
-                default:
-                    sqlite3_bind_int64(statement, position, value.number);
-                    break;
-            }
-        }
-    }
-
-    // Prepared once and reused for every listed row, so the units cost one indexed lookup a row
-    SqliteStmt units_statement;
-    if (sqlite3_prepare_v2(certs_db, SQL_GET_SUBJECT_UNITS, -1, units_statement.acquire(), nullptr) != SQLITE_OK) {
-        throw std::runtime_error(SB() << "Failed to prepare the organizational unit read: " << sqlite3_errmsg(certs_db));
-    }
-    const auto unitsFor = [&units_statement](const int64_t db_serial) {
-        std::vector<std::string> units;
-        sqlite3_reset(units_statement);
-        sqlite3_clear_bindings(units_statement);
-        sqlite3_bind_int64(units_statement, sqlite3_bind_parameter_index(units_statement, ":serial"), db_serial);
-        while (sqlite3_step(units_statement) == SQLITE_ROW) units.push_back(columnText(units_statement, 0));
-        return units;
-    };
-
     std::vector<CertListRow> rows;
-    while (sqlite3_step(statement) == SQLITE_ROW) {
-        const auto serial = static_cast<uint64_t>(sqlite3_column_int64(statement, 0));
-        const auto organizational_units = unitsFor(sqlite3_column_int64(statement, 0));
-
+    certs_db->list(view, timeNow(), expiry_window_secs, filter, [&](const storage::Certificate &record) {
         CertListRow row;
-        // Built from the serving issuer and the serial, not from the stored subject key
-        // identifier, and through the same helper every parser uses: a display concatenates
-        // this column into a status channel name, so the two cannot be allowed to drift.
-        row.cert_id = getCertId(issuer_id, serial);
-        row.subject = renderSubject(columnText(statement, 1), organizational_units, columnText(statement, 2),
-                                    columnText(statement, 4));
-        row.status = CERT_STATE(sqlite3_column_int(statement, 5));
-        row.status_changed = renderDate(sqlite3_column_int64(statement, 6));
-        row.issued = renderDate(sqlite3_column_int64(statement, 7));
-        row.expires = renderDate(sqlite3_column_int64(statement, 8));
-        row.renew_by = renderDate(sqlite3_column_int64(statement, 9));
-        row.type = renderCertType(columnText(statement, 11), columnText(statement, 12));
-        // Present either way; carries a value only for an administrator.
-        row.request_id = with_request_id ? columnText(statement, 13) : std::string{};
-
-        // The whole expression, over every row the condition let through. This is where a test
-        // the database cannot express - a pattern, or the certificate identifier - is decided.
+        row.cert_id = getCertId(issuer_id, record.serial);
+        row.subject = renderSubject(record.cn, record.units, record.o, record.c);
+        row.status = CERT_STATE(record.status);
+        row.status_changed = renderDate(record.status_date);
+        row.issued = renderDate(record.not_before);
+        row.expires = renderDate(record.not_after);
+        row.renew_by = renderDate(record.renew_by);
+        row.type = renderCertType(record.key_usage, record.extended_key_usage);
+        row.request_id = with_request_id ? record.request_id : std::string{};
         if (filter) {
-            if (rows.size() >= kFilterMaxRows) break;  // a filter cannot be made to scan forever
+            if (rows.size() >= kFilterMaxRows) return false;
             FilterRow candidate;
             candidate.cert_id = row.cert_id;
-            candidate.serial = serial;
-            candidate.common_name = columnText(statement, 1);
-            candidate.organization = columnText(statement, 2);
-            // Every unit, so `unit:beamline` matches a certificate for staff inside beamline
-            candidate.organizational_units = organizational_units;
-            candidate.country = columnText(statement, 4);
-            // The same word the Type column shows, so a filter matches what an operator reads.
+            candidate.serial = record.serial;
+            candidate.common_name = record.cn;
+            candidate.organization = record.o;
+            candidate.organizational_units = record.units;
+            candidate.country = record.c;
             candidate.type = row.type;
-            candidate.status = sqlite3_column_int(statement, 5);
-            candidate.status_date = sqlite3_column_int64(statement, 6);
-            candidate.not_before = sqlite3_column_int64(statement, 7);
-            candidate.not_after = sqlite3_column_int64(statement, 8);
-            candidate.renew_by = sqlite3_column_int64(statement, 9);
-            if (!filter->matches(candidate)) continue;
+            candidate.status = record.status;
+            candidate.status_date = record.status_date;
+            candidate.not_before = record.not_before;
+            candidate.not_after = record.not_after;
+            candidate.renew_by = record.renew_by;
+            if (!filter->matches(candidate)) return true;
         }
-
         rows.push_back(std::move(row));
-    }
+        return true;
+    });
 
     // The trust anchor, which the query above reaches only when this manager issued it, and
     // then only under its other heading. It is offered to the same two tests every other row

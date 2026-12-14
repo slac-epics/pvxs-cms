@@ -76,9 +76,6 @@
 #include "openssl.h"
 #include "ownedptr.h"
 #include "serverev.h"
-#include "sqlite3.h"
-#include "sqlitehardening.h"
-#include "sqlitestmt.h"
 #include "utilpvt.h"
 
 #include <CLI/CLI.hpp>
@@ -167,7 +164,7 @@ static std::string usageStringFromCert(const X509 *cert, const int nid) {
 }
 
 static void insertLoadedCertIfMissing(const ConfigCms &config,
-                                      sql_ptr &certs_db,
+                                      StoragePtr &certs_db,
                                       const ossl_ptr<X509> &cert,
                                       const ossl_shared_ptr<STACK_OF(X509)> &chain,
                                       const std::string &expected_issuer_id,
@@ -175,22 +172,22 @@ static void insertLoadedCertIfMissing(const ConfigCms &config,
 
 bool postUpdateToNextCertToExpire(const CertStatusFactory &cert_status_factory,
                                   server::WildcardPV &status_pv,
-                                  const sql_ptr &certs_db,
+                                  const StoragePtr &certs_db,
                                   const std::string &cert_pv_prefix,
                                   const std::string &issuer_id,
                                   const std::string &full_skid = {});
 
-DbCert getOriginalCert(CertFactory &cert_factory, const sql_ptr &certs_db, const std::string &issuer_id);
+DbCert getOriginalCert(CertFactory &cert_factory, const StoragePtr &certs_db, const std::string &issuer_id);
 
 bool postUpdateToNextCertNearingRenewal(const CertStatusFactory &cert_status_creator,
                                   server::WildcardPV &status_pv,
-                                  const sql_ptr &certs_db,
+                                  const StoragePtr &certs_db,
                                   const std::string &cert_pv_prefix,
                                   const std::string &issuer_id);
 
 bool postUpdateToNextCertToNeedRenewal(const CertStatusFactory &cert_status_creator,
                                   server::WildcardPV &status_pv,
-                                  const sql_ptr &certs_db,
+                                  const StoragePtr &certs_db,
                                   const std::string &cert_pv_prefix,
                                   const std::string &issuer_id);
 
@@ -346,102 +343,9 @@ Value getRootValue(const std::string &issuer_id, const ossl_ptr<X509> &root_cert
     return createCertificateValue(issuer_id, root_cert, nullptr);
 }
 
-/**
- * @brief Initializes the certificate database by opening the specified
- * database file.
- *
- * @param certs_db A shared pointer to the SQLite database object.
- * @param db_file The path to the SQLite database file.
- *
- * @throws std::runtime_error if the database can't be opened or initialised
- */
-void initCertsDatabase(sql_ptr &certs_db, const std::string &db_file) {
-    log_debug_printf(pvacms, "Attempting to open certificate database file: %s\n", db_file.c_str());
-    if (sqlite3_open(db_file.c_str(), certs_db.acquire()) != SQLITE_OK) {
-        throw std::runtime_error(SB() << "Can't open certs db file for writing: " << sqlite3_errmsg(certs_db.get()));
-    }
-    log_debug_printf(pvacms, "Opened certificate database file: %s\n", db_file.c_str());
-
-    // Before any statement runs on this connection. Chiefly for the busy timeout:
-    // without it the schema migration below fails with "database is locked" the
-    // instant it meets a lock, and the server exits.
-    applySqliteHardening(certs_db.get());
-
-    log_debug_printf(pvacms, "Checking for existence of certs database:\n%s\n", SQL_CHECK_EXISTS_DB_FILE);
-    SqliteStmt statement;
-    if (sqlite3_prepare_v2(certs_db.get(), SQL_CHECK_EXISTS_DB_FILE, -1, statement.acquire(), nullptr) != SQLITE_OK) {
-        throw std::runtime_error(SB() << "Failed to check if certs db exists: " << sqlite3_errmsg(certs_db.get()));
-    }
-
-    const bool table_exists = sqlite3_step(statement) == SQLITE_ROW;  // table exists if a row was returned
-    statement.reset();
-
-    if (!table_exists) {
-        log_debug_printf(pvacms, "Creating certs database:\n%s\n", SQL_CREATE_DB_FILE);
-        const auto sql_status = sqlite3_exec(certs_db.get(), SQL_CREATE_DB_FILE, nullptr, nullptr, nullptr);
-        if (sql_status != SQLITE_OK && sql_status != SQLITE_DONE) {
-            throw std::runtime_error(SB() << "Can't initialize certs db file: " << sqlite3_errmsg(certs_db.get()));
-        }
-        std::cout << "Certificate DB created  : " << db_file << std::endl;
-    }
-
-    // The request identifier table, created whether or not the certificate table was just
-    // made. Safe to run every start.
-    if (sqlite3_exec(certs_db.get(), SQL_CREATE_REQUEST_ID_TABLE, nullptr, nullptr, nullptr) != SQLITE_OK) {
-        throw std::runtime_error(SB() << "Failed to create the certificate request identifier table: "
-                                      << sqlite3_errmsg(certs_db.get()));
-    }
-
-    // The organizational unit table, created whether or not the certificate table was just made,
-    // for the same reason as the table above. The statement also fills it in from the existing
-    // single-value column, one row per non-empty value at position zero, inside the same
-    // transaction. Every certificate written before this change carries at most one unit, so
-    // there is no order to reconstruct and no row can be brought forward wrongly. Nothing is
-    // dropped and no existing row is rewritten, and a row that already has units is left alone.
-    if (sqlite3_exec(certs_db.get(), SQL_CREATE_SUBJECT_UNITS_TABLE, nullptr, nullptr, nullptr) != SQLITE_OK) {
-        throw std::runtime_error(SB() << "Failed to create the certificate organizational unit table: "
-                                      << sqlite3_errmsg(certs_db.get()));
-    }
-
-    // Bring an existing database forward. The create statement above only runs when the
-    // table is absent, so it never reaches a database made by an earlier version. Each
-    // column is added only if it is absent.
-    std::set<std::string> existing_columns;
-    if (sqlite3_prepare_v2(certs_db.get(), SQL_CERTS_TABLE_COLUMNS, -1, statement.acquire(), nullptr) != SQLITE_OK) {
-        throw std::runtime_error(SB() << "Failed to read the certs table columns: " << sqlite3_errmsg(certs_db.get()));
-    }
-    while (sqlite3_step(statement) == SQLITE_ROW) {
-        if (const auto column_name = sqlite3_column_text(statement, 1)) {
-            existing_columns.emplace(reinterpret_cast<const char *>(column_name));
-        }
-    }
-    statement.reset();
-
-    const std::vector<std::pair<const char *, const char *>> added_columns{
-        {"created_date", SQL_ADD_CREATED_DATE},
-        {"key_usage", SQL_ADD_KEY_USAGE},
-        {"extended_key_usage", SQL_ADD_EXTENDED_KEY_USAGE},
-    };
-    for (const auto &column : added_columns) {
-        if (existing_columns.count(column.first)) continue;
-        log_debug_printf(pvacms, "Adding certs column: %s\n", column.first);
-        if (sqlite3_exec(certs_db.get(), column.second, nullptr, nullptr, nullptr) != SQLITE_OK) {
-            throw std::runtime_error(SB() << "Failed to add the " << column.first
-                                          << " column: " << sqlite3_errmsg(certs_db.get()));
-        }
-    }
-
-    // Rows written before the creation time existed carry an approximation of it, taken
-    // from the start of validity. It cannot be recovered, and the only consumer is a row
-    // order, which an approximation serves.
-    if (sqlite3_exec(certs_db.get(), SQL_BACKFILL_CREATED_DATE, nullptr, nullptr, nullptr) != SQLITE_OK) {
-        throw std::runtime_error(SB() << "Failed to fill in the creation time on existing rows: "
-                                      << sqlite3_errmsg(certs_db.get()));
-    }
-
-    log_debug_printf(pvacms, "Certs database exists: %s\n", "certs");
+void initCertsDatabase(StoragePtr &certs_db, const std::string &db_file) {
+    certs_db = storage::openCertificateStorage(db_file);
 }
-
 /**
  * @brief Get the worst certificate status from the database for the given serial number
  *
@@ -458,7 +362,7 @@ void initCertsDatabase(sql_ptr &certs_db, const std::string &db_file) {
  * @param worst_status_time_so_far The time of the worst certificate status so far
  * @return The worst certificate status for the given serial number
  */
-void getWorstCertificateStatus(const sql_ptr &certs_db,
+void getWorstCertificateStatus(const StoragePtr &certs_db,
                                const serial_number_t serial,
                                certstatus_t &worst_status_so_far,
                                time_t &worst_status_time_so_far) {
@@ -472,303 +376,45 @@ void getWorstCertificateStatus(const sql_ptr &certs_db,
     }
 }
 
-/**
- * @brief Retrieves the status of a certificate from the database.
- *
- * This function retrieves the status of a certificate with the given serial
- * number from the specified database.
- *
- * @param certs_db A reference to the SQLite database connection.
- * @param serial The serial number of the certificate.
- *
- * @return The status of the certificate.
- *
- * @throw std::runtime_error If there is an error preparing the SQL statement or
- * retrieving the certificate status.
- */
-std::tuple<certstatus_t, time_t> getCertificateStatus(const sql_ptr &certs_db, serial_number_t serial) {
-    int cert_status = UNKNOWN;
-    time_t status_date = timeNow();
-
-    const int64_t db_serial = *reinterpret_cast<int64_t *>(&serial);
-    SqliteStmt sql_statement;
-    if (sqlite3_prepare_v2(certs_db.get(), SQL_CERT_STATUS, -1, sql_statement.acquire(), nullptr) != SQLITE_OK) {
-        // On prepare failure SQLite leaves the statement unspecified, so there is
-        // nothing to finalise.
-        throw std::logic_error(SB() << "failed to prepare sqlite statement: " << sqlite3_errmsg(certs_db.get()));
-    }
-
-    sqlite3_bind_int64(sql_statement, sqlite3_bind_parameter_index(sql_statement, ":serial"), db_serial);
-
-    if (sqlite3_step(sql_statement) == SQLITE_ROW) {
-        cert_status = sqlite3_column_int(sql_statement, 0);
-        status_date = sqlite3_column_int64(sql_statement, 1);
-    }
-
-    return std::make_tuple(static_cast<certstatus_t>(cert_status), status_date);
+std::tuple<certstatus_t, time_t> getCertificateStatus(const StoragePtr &certs_db, serial_number_t serial) {
+    const auto now = timeNow();
+    const auto recorded = certs_db->status(serial);
+    return std::make_tuple(recorded.recorded ? static_cast<certstatus_t>(recorded.status) : UNKNOWN,
+                           recorded.recorded ? static_cast<time_t>(recorded.status_date) : now);
 }
-
-std::string getCertificateSkid(const sql_ptr &certs_db, serial_number_t serial) {
-    const int64_t db_serial = *reinterpret_cast<int64_t *>(&serial);
-    SqliteStmt stmt;
-    std::string skid;
-    if (sqlite3_prepare_v2(certs_db.get(), SQL_CERT_SKID_BY_SERIAL, -1, stmt.acquire(), nullptr) == SQLITE_OK) {
-        sqlite3_bind_int64(stmt, sqlite3_bind_parameter_index(stmt, ":serial"), db_serial);
-        if (sqlite3_step(stmt) == SQLITE_ROW) {
-            const auto *text = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0));
-            if (text)
-                skid = text;
-        }
-    }
-    stmt.reset();
-    return skid;
+std::string getCertificateSkid(const StoragePtr &certs_db, serial_number_t serial) {
+    return certs_db->skid(serial);
 }
-
-std::string getCertificateCommonName(const sql_ptr &certs_db, serial_number_t serial) {
-    const int64_t db_serial = *reinterpret_cast<int64_t *>(&serial);
-    sqlite3_stmt *stmt;
-    std::string common_name;
-    if (sqlite3_prepare_v2(certs_db.get(), SQL_CERT_CN_BY_SERIAL, -1, &stmt, nullptr) == SQLITE_OK) {
-        sqlite3_bind_int64(stmt, sqlite3_bind_parameter_index(stmt, ":serial"), db_serial);
-        if (sqlite3_step(stmt) == SQLITE_ROW) {
-            const auto *text = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0));
-            if (text)
-                common_name = text;
-        }
-    }
-    sqlite3_finalize(stmt);
-    return common_name;
+std::string getCertificateCommonName(const StoragePtr &certs_db, serial_number_t serial) {
+    return certs_db->commonName(serial);
 }
-
-bool isNodeCertRevoked(const sql_ptr &certs_db, const std::string &node_id) {
-    SqliteStmt stmt;
-    bool revoked = false;
-    if (sqlite3_prepare_v2(certs_db.get(), SQL_CERT_IS_NODE_REVOKED, -1, stmt.acquire(), nullptr) == SQLITE_OK) {
-        auto prefix = node_id + "%";
-        sqlite3_bind_text(stmt, sqlite3_bind_parameter_index(stmt, ":skid_prefix"), prefix.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_int(stmt, sqlite3_bind_parameter_index(stmt, ":revoked"), static_cast<int>(REVOKED));
-        revoked = (sqlite3_step(stmt) == SQLITE_ROW);
-    }
-    stmt.reset();
-    return revoked;
+bool isNodeCertRevoked(const StoragePtr &certs_db, const std::string &node_id) {
+    return certs_db->nodeRevoked(node_id);
 }
-
-/**
- * @brief Get the validity of a certificate from the database
- *
- * @param certs_db The database to get the certificate validity from
- * @param serial The serial number of the certificate
- * @return certificate info
- */
-DbCert getCertificateValidity(const sql_ptr &certs_db, serial_number_t serial) {
+DbCert getCertificateValidity(const StoragePtr &certs_db, serial_number_t serial) {
+    const auto validity = certs_db->validity(serial);
     DbCert certificate;
-
-    const int64_t db_serial = *reinterpret_cast<int64_t *>(&serial);
-    SqliteStmt sql_statement;
-    if (sqlite3_prepare_v2(certs_db.get(), SQL_CERT_VALIDITY, -1, sql_statement.acquire(), nullptr) != SQLITE_OK) {
-        // On prepare failure SQLite leaves sql_statement undefined - do NOT finalize.
-        throw std::logic_error(SB() << "failed to prepare sqlite statement: " << sqlite3_errmsg(certs_db.get()));
-    }
-
-    sqlite3_bind_int64(sql_statement, sqlite3_bind_parameter_index(sql_statement, ":serial"), db_serial);
-
-    if (sqlite3_step(sql_statement) == SQLITE_ROW) {
-        certificate.not_before = sqlite3_column_int64(sql_statement, 0);
-        certificate.not_after = sqlite3_column_int64(sql_statement, 1);
-        certificate.renew_by = sqlite3_column_int64(sql_statement, 2);
-    }
-
-    // Pair every successful prepare_v2 with finalize: in WAL mode an unfinalized
-    // SELECT holds an open read transaction, blocking checkpoints and serialising
-    // writers behind busy_timeout. Critical in cluster-mode (10 call sites).
-    sql_statement.reset();
-
-    return {certificate};
+    certificate.not_before = validity.not_before;
+    certificate.not_after = validity.not_after;
+    certificate.renew_by = validity.renew_by;
+    return certificate;
 }
 
-/**
- * @brief Generates a SQL clause for filtering valid certificate statuses.
- *
- * This function takes a vector of CertStatus values and generates a SQL clause that can be used to filter
- * records with matching statuses. Each status value in the vector is converted into a parameterized condition in the
- * clause. The generated clause starts with "AND (" and ends with " )" and contains multiple "OR" conditions for each
- * status value.
- *
- * @param valid_status The vector of CertStatus values to be filtered.
- * @return A string representing the SQL clause for filtering valid certificate statuses. If the vector is empty, an
- * empty string is returned.
- */
-std::string getValidStatusesClause(const std::vector<certstatus_t> &valid_status) {
-    const auto n_valid_status = valid_status.size();
-    if (n_valid_status > 0) {
-        auto valid_status_clauses = SB();
-        valid_status_clauses << " AND status IN (";
-        for (size_t i = 0; i < n_valid_status; i++) {
-            if (i != 0)
-                valid_status_clauses << ", ";
-            valid_status_clauses << ":status" << i;
-        }
-        valid_status_clauses << ")";
-        return valid_status_clauses.str();
-    }
-    return "";
-}
-
-/**
- * Binds the valid certificate status clauses to the given SQLite statement.
- *
- * @param sql_statement The SQLite statement to bind the clauses to.
- * @param valid_status A vector containing the valid certificate status values.
- */
-void bindValidStatusClauses(sqlite3_stmt *sql_statement, const std::vector<certstatus_t> &valid_status) {
-    const auto n_valid_status = valid_status.size();
-    sqlite3_bind_int(sql_statement, sqlite3_bind_parameter_index(sql_statement, ":now"), timeNow());
-    for (size_t i = 0; i < n_valid_status; i++) {
-        sqlite3_bind_int(sql_statement,
-                         sqlite3_bind_parameter_index(sql_statement, (SB() << ":status" << i).str().c_str()),
-                         valid_status[i]);
-    }
-}
-
-/**
- * @brief A database transaction that rolls back unless it is told to commit.
- *
- * A certificate row and its organizational unit rows describe one subject between them, so a
- * failure part way through must leave neither.
- */
-class SqliteTransaction {
-   public:
-    explicit SqliteTransaction(sqlite3 *db) : db_(db) {
-        if (sqlite3_exec(db_, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) != SQLITE_OK) {
-            throw std::runtime_error(SB() << "Failed to begin a database transaction: " << sqlite3_errmsg(db_));
-        }
-    }
-    ~SqliteTransaction() {
-        if (!committed_) sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
-    }
-    SqliteTransaction(const SqliteTransaction &) = delete;
-    SqliteTransaction &operator=(const SqliteTransaction &) = delete;
-
-    void commit() {
-        if (sqlite3_exec(db_, "COMMIT", nullptr, nullptr, nullptr) != SQLITE_OK) {
-            throw std::runtime_error(SB() << "Failed to commit a database transaction: " << sqlite3_errmsg(db_));
-        }
-        committed_ = true;
-    }
-
-   private:
-    sqlite3 *db_;
-    bool committed_{false};
-};
-
-/**
- * @brief Updates the status of a certificate in the certificates database.
- *
- * This function updates the status of a certificate in the certificates database.
- * The status is specified by the CertStatus enum. The function compares
- * the specified certificate's status with the valid_status vector to ensure that
- * only certificates that are already in one of those states are allowed to move
- * to the new status. If the existing status is valid, it updates the status of the
- * certificate associated with the specified serial number to the new status.
- *
- * @param certs_db A reference to the certificates database, represented as a sql_ptr object.
- * @param serial The serial number of the certificate to update.
- * @param cert_status The new status to set for the certificate.
- * @param approval_status the status to apply after approval
- * @param valid_status A vector containing the valid status values that are allowed to transition a certificate from.
- *
- * @return None
- */
-void updateCertificateStatus(const sql_ptr &certs_db,
-                             serial_number_t serial,
-                             const certstatus_t cert_status,
-                             const int approval_status,
+void updateCertificateStatus(const StoragePtr &certs_db, serial_number_t serial,
+                             const certstatus_t cert_status, const int approval_status,
                              const std::vector<certstatus_t> &valid_status) {
-    const int64_t db_serial = *reinterpret_cast<int64_t *>(&serial);
-    SqliteStmt sql_statement;
-    int sql_status;
-    std::string sql(approval_status == -1 ? SQL_CERT_SET_STATUS : SQL_CERT_SET_STATUS_W_APPROVAL);
-    sql += getValidStatusesClause(valid_status);
-    const auto current_time = timeNow();
-    if ((sql_status = sqlite3_prepare_v2(certs_db.get(), sql.c_str(), -1, sql_statement.acquire(), nullptr)) == SQLITE_OK) {
-        sqlite3_bind_int(sql_statement, sqlite3_bind_parameter_index(sql_statement, ":status"), cert_status);
-        if (approval_status >= 0)
-            sqlite3_bind_int(sql_statement, sqlite3_bind_parameter_index(sql_statement, ":approved"), approval_status);
-        sqlite3_bind_int64(sql_statement, sqlite3_bind_parameter_index(sql_statement, ":status_date"), current_time);
-        sqlite3_bind_int64(sql_statement, sqlite3_bind_parameter_index(sql_statement, ":serial"), db_serial);
-        bindValidStatusClauses(sql_statement, valid_status);
-        sql_status = sqlite3_step(sql_statement);
-    }
-    sql_statement.reset();
-
-    // Check the number of rows affected
-    if (sql_status == SQLITE_DONE) {
-        const int rows_affected = sqlite3_changes(certs_db.get());
-        if (rows_affected == 0) {
-            throw std::runtime_error("Invalid state transition or invalid serial number");
-        }
-    } else {
-        throw std::runtime_error(SB() << "Failed to set cert status: " << sqlite3_errmsg(certs_db.get()));
-    }
+    certs_db->updateStatus(serial, cert_status, approval_status, timeNow(),
+                           std::vector<int>(valid_status.begin(), valid_status.end()));
 }
-
-void updateCertificateRenewalStatus(const sql_ptr &certs_db, serial_number_t serial, const certstatus_t cert_status, const time_t renew_by) {
+void updateCertificateRenewalStatus(const StoragePtr &certs_db, serial_number_t serial,
+                                    const certstatus_t cert_status, const time_t renew_by) {
     Guard G(status_update_lock);
-    const int64_t db_serial = *reinterpret_cast<int64_t *>(&serial);
-    SqliteStmt sql_statement;
-    int sql_status;
-    const auto flag_only = renew_by == 0;
-    const std::string sql(flag_only ? SQL_FLAG_RENEW_CERTS : SQL_RENEW_CERTS );
-    const auto current_time = timeNow();
-    if ((sql_status = sqlite3_prepare_v2(certs_db.get(), sql.c_str(), -1, sql_statement.acquire(), nullptr)) == SQLITE_OK) {
-        sqlite3_bind_int64(sql_statement, sqlite3_bind_parameter_index(sql_statement, ":status_date"), current_time);
-        if (!flag_only) {
-            sqlite3_bind_int(sql_statement, sqlite3_bind_parameter_index(sql_statement, ":status"), cert_status);
-            sqlite3_bind_int64(sql_statement, sqlite3_bind_parameter_index(sql_statement, ":renew_by"), renew_by);
-        }
-        sqlite3_bind_int64(sql_statement, sqlite3_bind_parameter_index(sql_statement, ":serial"), db_serial);
-        sql_status = sqlite3_step(sql_statement);
-    }
-    sql_statement.reset();
-
-    // Check the number of rows affected
-    if (sql_status == SQLITE_DONE) {
-        const int rows_affected = sqlite3_changes(certs_db.get());
-        if (rows_affected == 0) {
-            throw std::runtime_error("Invalid serial number");
-        }
-    } else {
-        throw std::runtime_error(SB() << "Failed to set cert status: " << sqlite3_errmsg(certs_db.get()));
-    }
+    certs_db->renew(serial, cert_status, renew_by, timeNow());
 }
-
-
-void touchCertificateStatus(const sql_ptr &certs_db, serial_number_t serial) {
+void touchCertificateStatus(const StoragePtr &certs_db, serial_number_t serial) {
     Guard G(status_update_lock);
-    const int64_t db_serial = *reinterpret_cast<int64_t *>(&serial);
-    SqliteStmt sql_statement;
-    int sql_status;
-    const std::string sql = SQL_TOUCH_CERT_STATUS;
-    const auto current_time = timeNow();
-    if ((sql_status = sqlite3_prepare_v2(certs_db.get(), sql.c_str(), -1, sql_statement.acquire(), nullptr)) == SQLITE_OK) {
-        sqlite3_bind_int64(sql_statement, sqlite3_bind_parameter_index(sql_statement, ":status_date"), current_time);
-        sqlite3_bind_int64(sql_statement, sqlite3_bind_parameter_index(sql_statement, ":serial"), db_serial);
-        sql_status = sqlite3_step(sql_statement);
-    }
-    sql_statement.reset();
-
-    // Check the number of rows affected
-    if (sql_status == SQLITE_DONE) {
-        const int rows_affected = sqlite3_changes(certs_db.get());
-        if (rows_affected == 0) {
-            throw std::runtime_error("Invalid serial number");
-        }
-    } else {
-        throw std::runtime_error(SB() << "Failed to set cert status: " << sqlite3_errmsg(certs_db.get()));
-    }
+    certs_db->touch(serial, timeNow());
 }
-
-
 /**
  * @brief Generates a random serial number.
  *
@@ -790,179 +436,40 @@ serial_number_t generateSerial() {
     return random_serial_number;
 }
 
-/**
- * @brief Store the certificate in the database
- *
- * This function stores the certificate details in the database provided
- *
- * @param[in] certs_db The SQL database connection
- * @param[in] cert_factory The certificate factory used to build the certificate
- * @return effective certificate status stored
- *
- * @throws std::runtime_error If failed to create the certificate in the
- * database
- */
-certstatus_t storeCertificate(const sql_ptr &certs_db, CertFactory &cert_factory) {
-    const auto db_serial =
-        *reinterpret_cast<int64_t *>(&cert_factory.serial_);  // db stores as signed int so convert to and from
-    const auto current_time = timeNow();
-    const auto effective_status = cert_factory.initial_status_ != VALID     ? cert_factory.initial_status_
-                                  : current_time < cert_factory.not_before_ ? PENDING
-                                  : current_time >= cert_factory.not_after_ ? EXPIRED
-                                                                            : cert_factory.initial_status_;
-
-    // The certificate row and its organizational unit rows go in together or not at all, and the
-    // duplicate check happens inside the same transaction so that two requests for one subject
-    // arriving at once cannot both pass it.
-    SqliteTransaction transaction(certs_db.get());
-
-    checkForDuplicates(certs_db, cert_factory);
-
-    SqliteStmt sql_statement;
-    auto sql_status = sqlite3_prepare_v2(certs_db.get(), SQL_CREATE_CERT, -1, sql_statement.acquire(), nullptr);
-    if (sql_status == SQLITE_OK) {
-        sqlite3_bind_int64(sql_statement, sqlite3_bind_parameter_index(sql_statement, ":serial"), db_serial);
-        sqlite3_bind_text(sql_statement,
-                          sqlite3_bind_parameter_index(sql_statement, ":skid"),
-                          cert_factory.skid_.c_str(),
-                          -1,
-                          SQLITE_STATIC);
-        sqlite3_bind_text(sql_statement,
-                          sqlite3_bind_parameter_index(sql_statement, ":CN"),
-                          cert_factory.name_.c_str(),
-                          -1,
-                          SQLITE_STATIC);
-        sqlite3_bind_text(sql_statement,
-                          sqlite3_bind_parameter_index(sql_statement, ":O"),
-                          cert_factory.org_.c_str(),
-                          -1,
-                          SQLITE_STATIC);
-        sqlite3_bind_text(sql_statement,
-                          sqlite3_bind_parameter_index(sql_statement, ":OU"),
-                          innermostOrganizationalUnit(cert_factory.org_unit_).c_str(),
-                          -1,
-                          SQLITE_STATIC);
-        sqlite3_bind_text(sql_statement,
-                          sqlite3_bind_parameter_index(sql_statement, ":C"),
-                          cert_factory.country_.c_str(),
-                          -1,
-                          SQLITE_STATIC);
-        // Bound as 64 bit, matching how they are read back. Binding them as 32 bit
-        // truncated any date past 19 January 2038, which a long lived certificate
-        // authority reaches.
-        sqlite3_bind_int64(sql_statement,
-                           sqlite3_bind_parameter_index(sql_statement, ":not_before"),
-                           cert_factory.not_before_);
-        sqlite3_bind_int64(sql_statement,
-                           sqlite3_bind_parameter_index(sql_statement, ":not_after"),
-                           cert_factory.not_after_);
-        sqlite3_bind_int64(sql_statement,
-                           sqlite3_bind_parameter_index(sql_statement, ":renew_by"),
-                           (cert_factory.renew_by_ > 0) ? cert_factory.renew_by_ : cert_factory.not_after_);
-        sqlite3_bind_int(sql_statement, sqlite3_bind_parameter_index(sql_statement, ":status"), effective_status);
-        sqlite3_bind_int(sql_statement,
-                         sqlite3_bind_parameter_index(sql_statement, ":approved"),
-                         cert_factory.initial_status_ == VALID ? 1 : 0);
-        sqlite3_bind_int64(sql_statement, sqlite3_bind_parameter_index(sql_statement, ":status_date"), current_time);
-        // Recorded once when the row is first written. A listing is ordered by it.
-        sqlite3_bind_int64(sql_statement, sqlite3_bind_parameter_index(sql_statement, ":created_date"), current_time);
-        sqlite3_bind_text(sql_statement,
-                          sqlite3_bind_parameter_index(sql_statement, ":key_usage"),
-                          cert_factory.key_usage_.c_str(),
-                          -1,
-                          SQLITE_STATIC);
-        sqlite3_bind_text(sql_statement,
-                          sqlite3_bind_parameter_index(sql_statement, ":extended_key_usage"),
-                          cert_factory.extended_key_usage_.c_str(),
-                          -1,
-                          SQLITE_STATIC);
-
-        sql_status = sqlite3_step(sql_statement);
-    }
-
-    sql_statement.reset();
-
-    if (sql_status != SQLITE_OK && sql_status != SQLITE_DONE) {
-        throw std::runtime_error(SB() << "Failed to create certificate: " << sqlite3_errmsg(certs_db.get()));
-    }
-
-    // One row per unit, including when there is only one, so every subject is compared the
-    // same way and `certs.OU` never has to be consulted for matching.
-    storeSubjectUnits(certs_db.get(), db_serial, cert_factory.org_unit_);
-
-    transaction.commit();
+certstatus_t storeCertificate(const StoragePtr &certs_db, CertFactory &cert_factory) {
+    const auto now = timeNow();
+    const auto effective_status = cert_factory.initial_status_ != VALID ? cert_factory.initial_status_
+                                  : now < cert_factory.not_before_ ? PENDING
+                                  : now >= cert_factory.not_after_ ? EXPIRED : cert_factory.initial_status_;
+    storage::Certificate record;
+    record.serial = cert_factory.serial_;
+    record.skid = cert_factory.skid_;
+    record.cn = cert_factory.name_;
+    record.o = cert_factory.org_;
+    record.units = cert_factory.org_unit_;
+    record.ou = innermostOrganizationalUnit(record.units);
+    record.c = cert_factory.country_;
+    record.approved = cert_factory.initial_status_ == VALID ? 1 : 0;
+    record.not_before = cert_factory.not_before_;
+    record.not_after = cert_factory.not_after_;
+    record.renew_by = cert_factory.renew_by_ > 0 ? cert_factory.renew_by_ : cert_factory.not_after_;
+    record.status = effective_status;
+    record.status_date = now;
+    record.created_date = now;
+    record.key_usage = cert_factory.key_usage_;
+    record.extended_key_usage = cert_factory.extended_key_usage_;
+    certs_db->create(record, cert_factory.allow_duplicates_, {VALID, PENDING_APPROVAL, PENDING_RENEWAL, PENDING});
     return effective_status;
 }
-
-/**
- * @brief Checks for duplicates between certificates in the given database and the certificate that will be generated by
- * the given certificate factory.
- *
- * This function takes a reference to a `sql_ptr` object representing a database
- * and a reference to a `CertFactory` object. It checks for duplicates in the
- * database by comparing the subject of the certificate that would be generated by the
- * certificate factory with the ones in the database and by comparing the subject key identifier
- * that would be produced by the certificate factory with any that are already present in the
- * database. If any duplicates are found, they are handled according
- * to the specified business logic.
- *
- * Certificates that are pending and pending approval are also included.  So a new certificate
- * that matches any certificates that are not yet valid (pending) or are awaiting
- * administrator approval (pending approval) will be rejected.
- *
- * @param certs_db A reference to a `sql_ptr` object representing the database to check for duplicates.
- * @param cert_factory A reference to a `CertFactory` object containing the certificate configuration to compare against
- * the database.
- *
- * @return void
- *
- * @remark This function assumes that the database and certificate factory objects are properly initialized and
- * accessible. It does not handle any exceptions or errors that might occur during the duplicate checking process. Users
- * of this function should ensure that any required error handling and exception handling is implemented accordingly.
- */
-void checkForDuplicates(const sql_ptr &certs_db, const CertFactory &cert_factory) {
-    if (cert_factory.allow_duplicates_)
-        return;
-
-    // Prepare SQL statements
-    SqliteStmt sql_statement;
-
-    const std::vector<certstatus_t> valid_status{VALID, PENDING_APPROVAL, PENDING_RENEWAL, PENDING};
-
-    // Check for a duplicate subject
-    std::string subject_sql(SQL_DUPS_SUBJECT);
-    subject_sql += getOrganizationalUnitsClause(cert_factory.org_unit_);
-    subject_sql += getValidStatusesClause(valid_status);
-    if (sqlite3_prepare_v2(certs_db.get(), subject_sql.c_str(), -1, sql_statement.acquire(), nullptr) != SQLITE_OK) {
-        throw std::runtime_error("Failed to prepare statement");
-    }
-    sqlite3_bind_text(sql_statement,
-                      sqlite3_bind_parameter_index(sql_statement, ":CN"),
-                      cert_factory.name_.c_str(),
-                      -1,
-                      SQLITE_STATIC);
-    sqlite3_bind_text(sql_statement,
-                      sqlite3_bind_parameter_index(sql_statement, ":O"),
-                      cert_factory.org_.c_str(),
-                      -1,
-                      SQLITE_STATIC);
-    sqlite3_bind_text(sql_statement,
-                      sqlite3_bind_parameter_index(sql_statement, ":C"),
-                      cert_factory.country_.c_str(),
-                      -1,
-                      SQLITE_STATIC);
-    bindOrganizationalUnitsClause(sql_statement, cert_factory.org_unit_);
-    bindValidStatusClauses(sql_statement, valid_status);
-    const auto subject_dup_status =
-        sqlite3_step(sql_statement) == SQLITE_ROW && sqlite3_column_int(sql_statement, 0) > 0;
-    sql_statement.reset();
-    if (subject_dup_status) {
-        throw std::runtime_error(SB() << "Duplicate Certificate Subject: cn=" << cert_factory.name_
-                                      << ", o=" << cert_factory.org_ << ", ou=" << joinOrganizationalUnits(cert_factory.org_unit_)
-                                      << ", c=" << cert_factory.country_);
-    }
+void checkForDuplicates(const StoragePtr &certs_db, const CertFactory &cert_factory) {
+    if (cert_factory.allow_duplicates_) return;
+    storage::Subject subject;
+    subject.cn = cert_factory.name_;
+    subject.o = cert_factory.org_;
+    subject.units = cert_factory.org_unit_;
+    subject.c = cert_factory.country_;
+    certs_db->checkDuplicates(subject, {VALID, PENDING_APPROVAL, PENDING_RENEWAL, PENDING});
 }
-
 /**
  * @brief The function that does the actual certificate creation in PVACMS
  *
@@ -973,7 +480,7 @@ void checkForDuplicates(const sql_ptr &certs_db, const CertFactory &cert_factory
  *
  * @return the PEM string that contains the Cert, its chain, and the root cert
  */
-ossl_ptr<X509> createCertificate(sql_ptr &certs_db, CertFactory &cert_factory) {
+ossl_ptr<X509> createCertificate(StoragePtr &certs_db, CertFactory &cert_factory) {
     // Check validity falls within an acceptable range
     if (cert_factory.issuer_certificate_ptr_)
         ensureValidityCompatible(cert_factory);
@@ -1030,7 +537,7 @@ ossl_ptr<X509> createCertificate(sql_ptr &certs_db, CertFactory &cert_factory) {
  * @param cert_factory The certificate factory.
  * @return A PEM string representation of the certificate.
  */
-std::string createCertificatePemString(sql_ptr &certs_db, CertFactory &cert_factory) {
+std::string createCertificatePemString(StoragePtr &certs_db, CertFactory &cert_factory) {
     // Create the actual certificate
     const auto cert = createCertificate(certs_db, cert_factory);
 
@@ -1061,118 +568,24 @@ T getStructureValue(const Value &src, const std::string &field) {
     return value.as<T>();
 }
 
-/**
- * @brief Get the prior approval status of a certificate
- *
- * Determines if the certificate has been previously approved by checking the database for one that
- * matches the name, country, organization, and organization unit
- *
- * @param certs_db The database to get the certificate status from
- * @param name The name of the certificate
- * @param country The country of the certificate
- * @param organization The organization of the certificate
- * @param organizational_units The organizational units of the certificate, innermost first
- * @return True if the certificate has been previously approved, false otherwise
- */
-bool getPriorApprovalStatus(const sql_ptr &certs_db,
-                            const std::string &name,
-                            const std::string &country,
-                            const std::string &organization,
+bool getPriorApprovalStatus(const StoragePtr &certs_db, const std::string &name,
+                            const std::string &country, const std::string &organization,
                             const std::vector<std::string> &organizational_units) {
-    // Check for duplicate subject
-    SqliteStmt sql_statement;
-    bool previously_approved{false};
-
-    std::string approved_sql(SQL_PRIOR_APPROVAL_STATUS);
-    approved_sql += getOrganizationalUnitsClause(organizational_units);
-    approved_sql += SQL_PRIOR_APPROVAL_STATUS_TAIL;
-    if (sqlite3_prepare_v2(certs_db.get(), approved_sql.c_str(), -1, sql_statement.acquire(), nullptr) != SQLITE_OK) {
-        throw std::runtime_error("Failed to prepare statement");
-    }
-    sqlite3_bind_text(sql_statement,
-                      sqlite3_bind_parameter_index(sql_statement, ":CN"),
-                      name.c_str(),
-                      -1,
-                      SQLITE_STATIC);
-    sqlite3_bind_text(sql_statement,
-                      sqlite3_bind_parameter_index(sql_statement, ":O"),
-                      organization.c_str(),
-                      -1,
-                      SQLITE_STATIC);
-    sqlite3_bind_text(sql_statement,
-                      sqlite3_bind_parameter_index(sql_statement, ":C"),
-                      country.c_str(),
-                      -1,
-                      SQLITE_STATIC);
-    bindOrganizationalUnitsClause(sql_statement, organizational_units);
-
-    if (sqlite3_step(sql_statement) == SQLITE_ROW) {
-        previously_approved = sqlite3_column_int(sql_statement, 0) == 1;
-    }
-
-    return previously_approved;
+    storage::Subject subject;
+    subject.cn = name;
+    subject.o = organization;
+    subject.units = organizational_units;
+    subject.c = country;
+    return certs_db->previouslyApproved(subject);
 }
-
-/**
- * @brief Read the request identifier already recorded for a certificate, if there is one.
- *
- * @param certs_db the certificate database
- * @param serial the certificate serial number
- * @return the stored identifier, or an empty string when the certificate has none
- */
-std::string getStoredRequestId(sqlite3 *certs_db, const uint64_t serial) {
-    if (!certs_db) return {};
-
-    SqliteStmt statement;
-    if (sqlite3_prepare_v2(certs_db, SQL_REQUEST_ID_BY_SERIAL, -1, statement.acquire(), nullptr) != SQLITE_OK) {
-        throw std::runtime_error(SB() << "Failed to read the certificate request identifier: "
-                                      << sqlite3_errmsg(certs_db));
-    }
-    sqlite3_bind_int64(statement, sqlite3_bind_parameter_index(statement, ":serial"),
-                       static_cast<sqlite3_int64>(serial));
-
-    std::string request_id;
-    if (sqlite3_step(statement) == SQLITE_ROW) {
-        if (const auto text = sqlite3_column_text(statement, 0)) {
-            request_id = reinterpret_cast<const char *>(text);
-        }
-    }
-    statement.reset();
-    return request_id;
+std::string getStoredRequestId(storage::CertificateStorage *certs_db, const uint64_t serial) {
+    return certs_db ? certs_db->requestId(serial) : std::string{};
 }
-
-/**
- * @brief Record a request identifier against a certificate.
- *
- * The key digest goes in beside it so an administrator, or a later tool, can tell which key an
- * identifier was issued against without re-reading the certificate.
- */
-void storeRequestId(sqlite3 *certs_db, const uint64_t serial, const std::string &request_id,
-                    const std::string &pub_key_digest, const time_t created) {
+void storeRequestId(storage::CertificateStorage *certs_db, const uint64_t serial,
+                     const std::string &request_id, const std::string &pub_key_digest, const time_t created) {
     if (!certs_db) throw std::runtime_error("No certificate database to record the request identifier in");
-
-    SqliteStmt statement;
-    if (sqlite3_prepare_v2(certs_db, SQL_CREATE_REQUEST_ID, -1, statement.acquire(), nullptr) != SQLITE_OK) {
-        throw std::runtime_error(SB() << "Failed to record the certificate request identifier: "
-                                      << sqlite3_errmsg(certs_db));
-    }
-    sqlite3_bind_int64(statement, sqlite3_bind_parameter_index(statement, ":serial"),
-                       static_cast<sqlite3_int64>(serial));
-    sqlite3_bind_text(statement, sqlite3_bind_parameter_index(statement, ":request_id"),
-                      request_id.c_str(), -1, SQLITE_STATIC);
-    sqlite3_bind_text(statement, sqlite3_bind_parameter_index(statement, ":pub_key_digest"),
-                      pub_key_digest.c_str(), -1, SQLITE_STATIC);
-    sqlite3_bind_int64(statement, sqlite3_bind_parameter_index(statement, ":created"),
-                      static_cast<sqlite3_int64>(created));
-
-    const auto step = sqlite3_step(statement);
-    statement.reset();
-    if (step != SQLITE_DONE) {
-        throw std::runtime_error(SB() << "Failed to record the certificate request identifier: "
-                                      << sqlite3_errmsg(certs_db));
-    }
+    certs_db->storeRequestId(serial, request_id, pub_key_digest, created);
 }
-
 /**
  * @brief CERT:CREATE Handles the creation of a certificate.
  *
@@ -1191,7 +604,7 @@ void storeRequestId(sqlite3 *certs_db, const uint64_t serial, const std::string 
  * @param issuer_id the issuer ID to be encoded in the certificate
  */
 int64_t onCreateCertificate(ConfigCms &config,
-                         sql_ptr &certs_db,
+                         StoragePtr &certs_db,
                          server::WildcardPV &shared_status_pv,
                          std::unique_ptr<server::ExecOp> &&op,
                          Value &&args,
@@ -1509,7 +922,7 @@ int64_t onCreateCertificate(ConfigCms &config,
  */
 class CertListViews {
   public:
-    CertListViews(const ConfigCms &config, const sql_ptr &certs_db, const std::string &issuer_id,
+    CertListViews(const ConfigCms &config, const StoragePtr &certs_db, const std::string &issuer_id,
                   server::WildcardPV &pv, std::string all_name, std::string pending_name,
                   std::string expiring_name, std::string qualified_all_name,
                   std::string qualified_pending_name, std::string qualified_expiring_name)
@@ -1581,7 +994,7 @@ class CertListViews {
     }
 
     const ConfigCms &config_;
-    const sql_ptr &certs_db_;
+    const StoragePtr &certs_db_;
     const std::string &issuer_id_;
     server::WildcardPV &pv_;
     const std::string all_name_, pending_name_, expiring_name_;
@@ -1625,7 +1038,7 @@ bool callerIsAdministrator(const server::ExecOp *op) {
  * @param op the operation, carrying the caller's credentials
  * @param args the call arguments
  */
-void onListCertificates(const ConfigCms &config, const sql_ptr &certs_db, const std::string &our_issuer_id,
+void onListCertificates(const ConfigCms &config, const StoragePtr &certs_db, const std::string &our_issuer_id,
                         std::unique_ptr<server::ExecOp> &&op, const pvxs::Value &args) {
     try {
         const bool is_admin = callerIsAdministrator(op.get());
@@ -1688,7 +1101,7 @@ void onListCertificates(const ConfigCms &config, const sql_ptr &certs_db, const 
  * @return void
  */
 void onGetStatus(const ConfigCms &config,
-                 const sql_ptr &certs_db,
+                 const StoragePtr &certs_db,
                  const std::string &our_issuer_id,
                  server::WildcardPV &status_pv,
                  const std::string &pv_name,
@@ -1794,7 +1207,7 @@ void onGetStatus(const ConfigCms &config,
  * @return void
  */
 void onRevoke(const ConfigCms &config,
-              const sql_ptr &certs_db,
+              const StoragePtr &certs_db,
               const std::string &our_issuer_id,
               server::WildcardPV &status_pv,
               std::unique_ptr<server::ExecOp> &&op,
@@ -1842,7 +1255,7 @@ void onRevoke(const ConfigCms &config,
  * @return void
  */
 void onApprove(const ConfigCms &config,
-               const sql_ptr &certs_db,
+               const StoragePtr &certs_db,
                const std::string &our_issuer_id,
                server::WildcardPV &status_pv,
                std::unique_ptr<server::ExecOp> &&op,
@@ -1903,7 +1316,7 @@ void onApprove(const ConfigCms &config,
  * @return void
  */
 void onDeny(const ConfigCms &config,
-            const sql_ptr &certs_db,
+            const StoragePtr &certs_db,
             const std::string &our_issuer_id,
             server::WildcardPV &status_pv,
             std::unique_ptr<server::ExecOp> &&op,
@@ -1982,7 +1395,7 @@ uint64_t getParameters(const std::list<std::string> &parameters) {
 void writeTrustAnchorFile(const ConfigCms &config, const CertData &cert_data);
 
 void getOrCreateCertAuthCertificate(const ConfigCms &config,
-                                    sql_ptr &certs_db,
+                                    StoragePtr &certs_db,
                                     ossl_ptr<X509> &cert_auth_cert,
                                     ossl_ptr<EVP_PKEY> &cert_auth_pkey,
                                     ossl_shared_ptr<STACK_OF(X509)> &cert_auth_chain,
@@ -2486,7 +1899,7 @@ void addUserToAdminACF(const ConfigCms &config, const std::string &admin_name) {
  * @param admin_name The optional name of the administrator (defaults to admin if not specified)
  */
 void createAdminClientCert(const ConfigCms &config,
-                           sql_ptr &certs_db,
+                           StoragePtr &certs_db,
                            const ossl_ptr<EVP_PKEY> &cert_auth_pkey,
                            const ossl_ptr<X509> &cert_auth_cert,
                            const ossl_shared_ptr<STACK_OF(X509)> &cert_auth_cert_chain,
@@ -2560,7 +1973,7 @@ void createAdminClientCert(const ConfigCms &config,
 
 // Helper: ensure a loaded certificate is present in the DB, validating status extension and issuer
 static void insertLoadedCertIfMissing(const ConfigCms &config,
-                                      sql_ptr &certs_db,
+                                      StoragePtr &certs_db,
                                       const ossl_ptr<X509> &cert,
                                       const ossl_shared_ptr<STACK_OF(X509)> & /*chain*/,
                                       const std::string &expected_issuer_id,
@@ -2646,49 +2059,24 @@ static void insertLoadedCertIfMissing(const ConfigCms &config,
     const certstatus_t effective_status = now < not_before ? PENDING : (now >= not_after ? EXPIRED : VALID);
     const int approved = (effective_status == VALID) ? 1 : 0;
 
-    // Insert into DB using SQL_CREATE_CERT. This is a second writer of certificate rows, separate
-    // from storeCertificate, and it needs the same transaction: the certificate row and its
-    // organizational unit rows describe one subject between them.
-    SqliteTransaction transaction(certs_db.get());
-
-    SqliteStmt stmt;
-    int rc = sqlite3_prepare_v2(certs_db.get(), SQL_CREATE_CERT, -1, stmt.acquire(), nullptr);
-    if (rc != SQLITE_OK) {
-        throw std::runtime_error(SB() << "Failed to prepare insert for loaded certificate: " << sqlite3_errmsg(certs_db.get()));
-    }
-
-    const int64_t db_serial = *reinterpret_cast<const int64_t *>(&serial);
-    sqlite3_bind_int64(stmt, sqlite3_bind_parameter_index(stmt, ":serial"), db_serial);
-    sqlite3_bind_text (stmt, sqlite3_bind_parameter_index(stmt, ":skid"), full_skid.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text (stmt, sqlite3_bind_parameter_index(stmt, ":CN"),   cn.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text (stmt, sqlite3_bind_parameter_index(stmt, ":O"),    o.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text (stmt, sqlite3_bind_parameter_index(stmt, ":OU"),   ou.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text (stmt, sqlite3_bind_parameter_index(stmt, ":C"),    c.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int64(stmt, sqlite3_bind_parameter_index(stmt, ":not_before"), not_before);
-    sqlite3_bind_int64(stmt, sqlite3_bind_parameter_index(stmt, ":not_after"),  not_after);
-    sqlite3_bind_int64(stmt, sqlite3_bind_parameter_index(stmt, ":renew_by"),   not_after);
-    sqlite3_bind_int  (stmt, sqlite3_bind_parameter_index(stmt, ":status"),     (int)effective_status);
-    sqlite3_bind_int  (stmt, sqlite3_bind_parameter_index(stmt, ":approved"),   approved);
-    sqlite3_bind_int64(stmt, sqlite3_bind_parameter_index(stmt, ":status_date"), now);
-    // This certificate was made elsewhere, so its own start of validity is used: a property
-    // of the certificate, so two nodes loading the same file agree, and reloading it after
-    // rebuilding the database gives the same answer.
-    sqlite3_bind_int64(stmt, sqlite3_bind_parameter_index(stmt, ":created_date"), not_before);
-    const auto loaded_key_usage = usageStringFromCert(cert.get(), NID_key_usage);
-    const auto loaded_extended_key_usage = usageStringFromCert(cert.get(), NID_ext_key_usage);
-    sqlite3_bind_text (stmt, sqlite3_bind_parameter_index(stmt, ":key_usage"), loaded_key_usage.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text (stmt, sqlite3_bind_parameter_index(stmt, ":extended_key_usage"), loaded_extended_key_usage.c_str(), -1, SQLITE_TRANSIENT);
-
-    rc = sqlite3_step(stmt);
-    stmt.reset();
-    if (rc != SQLITE_OK && rc != SQLITE_DONE) {
-        throw std::runtime_error(SB() << "Failed to insert loaded certificate into DB: " << sqlite3_errmsg(certs_db.get()));
-    }
-
-    // Every unit the subject named, in the order it named them, not just the innermost
-    storeSubjectUnits(certs_db.get(), db_serial, organizational_units);
-
-    transaction.commit();
+    storage::Certificate record;
+    record.serial = serial;
+    record.skid = full_skid;
+    record.cn = cn;
+    record.o = o;
+    record.ou = ou;
+    record.c = c;
+    record.units = organizational_units;
+    record.approved = approved;
+    record.not_before = not_before;
+    record.not_after = not_after;
+    record.renew_by = not_after;
+    record.status = effective_status;
+    record.status_date = now;
+    record.created_date = not_before;
+    record.key_usage = usageStringFromCert(cert.get(), NID_key_usage);
+    record.extended_key_usage = usageStringFromCert(cert.get(), NID_ext_key_usage);
+    certs_db->create(record, true, {}, true);
     std::cout << "Pre-loaded Certificate  : " << status_uri << " : " << cn  << std::endl;
 }
 
@@ -2714,7 +2102,7 @@ static void insertLoadedCertIfMissing(const ConfigCms &config,
  * @param cert_auth_cert_chain the certificate authority's certificate Chain
  */
 void ensureServerCertificateExists(const ConfigCms &config,
-                                   sql_ptr &certs_db,
+                                   StoragePtr &certs_db,
                                    const ossl_ptr<X509> &cert_auth_cert,
                                    const ossl_ptr<EVP_PKEY> &cert_auth_pkey,
                                    const ossl_shared_ptr<STACK_OF(X509)> &cert_auth_cert_chain) {
@@ -2756,7 +2144,7 @@ void ensureServerCertificateExists(const ConfigCms &config,
  * @return a cert data structure containing the cert and chain and a copy of the key
  */
 CertData createCertAuthCertificate(const ConfigCms &config,
-                                   sql_ptr &certs_db,
+                                   StoragePtr &certs_db,
                                    const std::shared_ptr<KeyPair> &key_pair) {
     log_debug_printf(pvacms, "Creating certificate authority into: %s with %s\n", config.cert_auth_keychain_file.c_str(), (config.cert_auth_keychain_pwd.empty()?"no password":"pwd: *****"));
 
@@ -2811,7 +2199,7 @@ CertData createCertAuthCertificate(const ConfigCms &config,
  * @param key_pair the key pair to use to create the certificate
  */
 void createServerCertificate(const ConfigCms &config,
-                             sql_ptr &certs_db,
+                             StoragePtr &certs_db,
                              const ossl_ptr<X509> &cert_auth_cert,
                              const ossl_ptr<EVP_PKEY> &cert_auth_pkey,
                              const ossl_shared_ptr<STACK_OF(X509)> &cert_auth_chain,
@@ -3096,334 +2484,132 @@ Value postCertificateStatus(server::WildcardPV &status_pv,
     return status_value;
 }
 
-/**
- * @brief Post an update to the next certificate that is becoming valid
- *
- * This function will post an update to the next certificate that is becoming VALID.
- * Certificates that are becoming valid are those that are in the PENDING state
- * and the not before time is now in the past.
- *
- * We can change the status of the certificate to VALID and post the status to the shared wildcard PV.
- *
- * We only do one at a time so we can reschedule the rest for the next loop
- *
- * @param cert_status_creator The certificate status creator
- * @param status_monitor_params The status monitor parameters
- */
-bool postUpdateToNextCertBecomingValid(const CertStatusFactory &cert_status_creator,
-                                       const StatusMonitor &status_monitor_params) {
-    bool changed = false;
+bool postUpdateToNextCertBecomingValid(const CertStatusFactory &creator, const StatusMonitor &params) {
     Guard G(status_update_lock);
-    SqliteStmt stmt;
-    std::string valid_sql(SQL_CERT_TO_VALID);
-    const std::vector<certstatus_t> valid_status{PENDING};
-    valid_sql += getValidStatusesClause(valid_status);
-    if (sqlite3_prepare_v2(status_monitor_params.certs_db_.get(), valid_sql.c_str(), -1, stmt.acquire(), nullptr) == SQLITE_OK) {
-        bindValidStatusClauses(stmt, valid_status);
-
-        // Do one then reschedule the rest
-        if (sqlite3_step(stmt) == SQLITE_ROW) {
-            int64_t db_serial = sqlite3_column_int64(stmt, 0);
-            const uint64_t serial = *reinterpret_cast<uint64_t *>(&db_serial);
-            try {
-                const std::string pv_name(getCertStatusURI(status_monitor_params.config_.getCertPvPrefix(),
-                                                           status_monitor_params.issuer_id_,
-                                                           serial));
-                updateCertificateStatus(status_monitor_params.certs_db_, serial, VALID, 1, {PENDING});
-                const auto status_date = timeNow();
-                const auto db_cert = getCertificateValidity(status_monitor_params.certs_db_, serial);
-                const auto cert_status = cert_status_creator.createPVACertificateStatus(
-                    serial, VALID, status_date, CertDate(timeNow()),
-                    CertDate(db_cert.renew_by), false);
-                postCertificateStatus(status_monitor_params.status_pv_, pv_name, serial, cert_status);
-                log_info_printf(pvacmsmonitor,
-                                "%s ==> VALID\n",
-                                getCertId(status_monitor_params.issuer_id_, serial).c_str());
-                changed = true;
-            } catch (const std::runtime_error &e) {
-                log_err_printf(pvacmsmonitor, "PVACMS Certificate Monitor Error: %s\n", e.what());
-            }
-        }
-        stmt.reset();
-    } else {
-        log_err_printf(pvacmsmonitor,
-                       "PVACMS Certificate Monitor Error: %s\n",
-                       sqlite3_errmsg(status_monitor_params.certs_db_.get()));
+    storage::StatusEntry entry;
+    if (!params.certs_db_->next(storage::MonitorSelection::BecomingValid, timeNow(), {PENDING}, entry)) return false;
+    try {
+        const auto serial = entry.serial;
+        const auto name = getCertStatusURI(params.config_.getCertPvPrefix(), params.issuer_id_, serial);
+        updateCertificateStatus(params.certs_db_, serial, VALID, 1, {PENDING});
+        const auto status_date = timeNow();
+        const auto validity = getCertificateValidity(params.certs_db_, serial);
+        const auto status = creator.createPVACertificateStatus(
+            serial, VALID, status_date, CertDate(timeNow()), CertDate(validity.renew_by), false);
+        postCertificateStatus(params.status_pv_, name, serial, status);
+        log_info_printf(pvacmsmonitor, "%s ==> VALID\n", getCertId(params.issuer_id_, serial).c_str());
+        return true;
+    } catch (const std::runtime_error &error) {
+        log_err_printf(pvacmsmonitor, "PVACMS Certificate Monitor Error: %s\n", error.what());
     }
-    return changed;
+    return false;
 }
 
-/**
- * @brief Post an update to the next certificate that is becoming expired
- *
- * This function will post an update to the next certificate that is becoming expired.
- * Certificates that are becoming expired are those that are in the VALID, PENDING_APPROVAL, or PENDING state,
- * and the not-after time is now in the past.
- *
- * We can change the status of the certificate to EXPIRED and post the status to the shared wildcard PV.
- *
- * We only do one at a time so we can reschedule the rest for the next loop
- *
- * @param cert_status_factory The certificate status creator
- * @param status_pv the status pv
- * @param certs_db the database
- * @param cert_pv_prefix Specifies the prefix for all PVs published by this PVACMS.  Default `CERT`
- * @param issuer_id The issuer ID of this PVACMS.
- * @param full_skid optional full SKID - if provided will search only for a certificate that matches
- */
-bool postUpdateToNextCertToExpire(const CertStatusFactory &cert_status_factory,
-                                  server::WildcardPV &status_pv,
-                                  const sql_ptr &certs_db,
-                                  const std::string &cert_pv_prefix,
-                                  const std::string &issuer_id,
-                                  const std::string &full_skid) {
+bool postUpdateToNextCertToExpire(const CertStatusFactory &creator, server::WildcardPV &status_pv,
+                                  const StoragePtr &certs_db, const std::string &cert_pv_prefix,
+                                  const std::string &issuer_id, const std::string &full_skid) {
     Guard G(status_update_lock);
-    bool updated{false};
-    SqliteStmt stmt;
-    std::string expired_sql(full_skid.empty() ? SQL_CERT_TO_EXPIRED : SQL_CERT_TO_EXPIRED_WITH_FULL_SKID);
-    const std::vector<certstatus_t> expired_status{VALID, PENDING_APPROVAL, PENDING_RENEWAL, PENDING};
-    expired_sql += getValidStatusesClause(expired_status);
-    if (sqlite3_prepare_v2(certs_db.get(), expired_sql.c_str(), -1, stmt.acquire(), nullptr) == SQLITE_OK) {
-        bindValidStatusClauses(stmt, expired_status);
-        if (!full_skid.empty())
-            sqlite3_bind_text(stmt, sqlite3_bind_parameter_index(stmt, ":skid"), full_skid.c_str(), -1, SQLITE_STATIC);
-
-        if (sqlite3_step(stmt) == SQLITE_ROW) {
-            updated = true;
-            int64_t db_serial = sqlite3_column_int64(stmt, 0);
-            const uint64_t serial = *reinterpret_cast<uint64_t *>(&db_serial);
-            try {
-                const std::string pv_name(getCertStatusURI(cert_pv_prefix, issuer_id, serial));
-                updateCertificateStatus(certs_db, serial, EXPIRED, -1, {VALID, PENDING_APPROVAL, PENDING_RENEWAL, PENDING});
-                const auto status_date = timeNow();
-                const auto db_cert = getCertificateValidity(certs_db, serial);
-                const auto cert_status = cert_status_factory.createPVACertificateStatus(
-                    serial, EXPIRED, status_date, CertDate(timeNow()),
-                    CertDate(db_cert.renew_by), false);
-                postCertificateStatus(status_pv, pv_name, serial, cert_status);
-                log_info_printf(pvacmsmonitor, "%s ==> EXPIRED\n", getCertId(issuer_id, serial).c_str());
-            } catch (const std::runtime_error &e) {
-                log_err_printf(pvacmsmonitor, "PVACMS Certificate Monitor Error: %s\n", e.what());
-            }
-        }
-        stmt.reset();
-    } else {
-        log_err_printf(pvacmsmonitor, "PVACMS Certificate Monitor Error: %s\n", sqlite3_errmsg(certs_db.get()));
+    storage::StatusEntry entry;
+    if (!certs_db->next(storage::MonitorSelection::Expiring, timeNow(),
+                        {VALID, PENDING_APPROVAL, PENDING_RENEWAL, PENDING}, entry, 0, full_skid)) return false;
+    const auto serial = entry.serial;
+    try {
+        const auto name = getCertStatusURI(cert_pv_prefix, issuer_id, serial);
+        updateCertificateStatus(certs_db, serial, EXPIRED, -1, {VALID, PENDING_APPROVAL, PENDING_RENEWAL, PENDING});
+        const auto status_date = timeNow();
+        const auto validity = getCertificateValidity(certs_db, serial);
+        const auto status = creator.createPVACertificateStatus(
+            serial, EXPIRED, status_date, CertDate(timeNow()), CertDate(validity.renew_by), false);
+        postCertificateStatus(status_pv, name, serial, status);
+        log_info_printf(pvacmsmonitor, "%s ==> EXPIRED\n", getCertId(issuer_id, serial).c_str());
+    } catch (const std::runtime_error &error) {
+        log_err_printf(pvacmsmonitor, "PVACMS Certificate Monitor Error: %s\n", error.what());
     }
-    return updated;
+    return true;
 }
 
-/**
- * @brief Get the original certificate (a cert with the same subject that is not EXPIRED or REVOKED)
- *
- * @param cert_factory The certificate factory
- * @param certs_db the database to look in
- * @param issuer_id the issuer of the certificates
- */
-DbCert getOriginalCert(CertFactory &cert_factory, const sql_ptr &certs_db, const std::string &issuer_id) {
+DbCert getOriginalCert(CertFactory &cert_factory, const StoragePtr &certs_db, const std::string &issuer_id) {
     Guard G(status_update_lock);
-    const std::vector<certstatus_t> valid_statuses{VALID, PENDING_APPROVAL, PENDING_RENEWAL, PENDING};
-    const int64_t db_serial = *reinterpret_cast<int64_t*>(&cert_factory.serial_);
-
-    // Get the original cert
-    serial_number_t serial{0};
-    time_t not_after{0}, renew_by{0};
-    certstatus_t status{UNKNOWN};
-    {
-        SqliteStmt stmt;
-        std::string renewable_cert_sql(SQL_GET_RENEWED_CERT);
-        renewable_cert_sql += getOrganizationalUnitsClause(cert_factory.org_unit_);
-        renewable_cert_sql += SQL_GET_RENEWED_CERT_TAIL;
-        if (sqlite3_prepare_v2(certs_db.get(), renewable_cert_sql.c_str(), -1, stmt.acquire(), nullptr) == SQLITE_OK) {
-            sqlite3_bind_int64(stmt, sqlite3_bind_parameter_index(stmt, ":serial"), db_serial);
-            sqlite3_bind_text(stmt, sqlite3_bind_parameter_index(stmt, ":CN"), cert_factory.name_.c_str(), -1, SQLITE_STATIC);
-            sqlite3_bind_text(stmt, sqlite3_bind_parameter_index(stmt, ":O"),  cert_factory.org_.c_str(), -1, SQLITE_STATIC);
-            sqlite3_bind_text(stmt, sqlite3_bind_parameter_index(stmt, ":C"),  cert_factory.country_.c_str(), -1, SQLITE_STATIC);
-            bindOrganizationalUnitsClause(stmt, cert_factory.org_unit_);
-            bindValidStatusClauses(stmt, valid_statuses);
-
-            if (sqlite3_step(stmt) == SQLITE_ROW) {
-                int64_t db_serial_out = sqlite3_column_int64(stmt, 0);
-                serial = *reinterpret_cast<uint64_t*>(&db_serial_out);
-                not_after = sqlite3_column_int64(stmt, 1);
-                renew_by = sqlite3_column_int64(stmt, 2);
-                status = static_cast<certstatus_t>(sqlite3_column_int(stmt, 3));
-                log_info_printf(pvacms, "%s ..↻\n", getCertId(issuer_id, serial).c_str());
-            }
-            stmt.reset();
-        }
-    }
-    return {serial, not_after, renew_by, status};
+    storage::Subject subject;
+    subject.cn = cert_factory.name_;
+    subject.o = cert_factory.org_;
+    subject.units = cert_factory.org_unit_;
+    subject.c = cert_factory.country_;
+    storage::Certificate record;
+    if (!certs_db->findRenewal(subject, cert_factory.serial_,
+                              {VALID, PENDING_APPROVAL, PENDING_RENEWAL, PENDING}, record))
+        return {0, 0, 0, UNKNOWN};
+    log_info_printf(pvacms, "%s ..↻\n", getCertId(issuer_id, record.serial).c_str());
+    return {record.serial, static_cast<time_t>(record.not_after), static_cast<time_t>(record.renew_by),
+            static_cast<certstatus_t>(record.status)};
 }
 
-/**
- * @brief Post an update to the next certificate that is nearing renewal
- *
- * This function will post an update to the next certificate that is nearing renewal.
- * Certificates that are nearing renewal are those that are in the VALID, PENDING_APPROVAL, or PENDING state
- * and the current time is more than halfway between the last status update and the renew by date
- *
- * We can set the `renewal_due` field to true and post the status to the shared wildcard PV, so that any
- * listening authenticator can send a renewal request to renew the certificate in time.
- *
- * Return true if we updated anything
- *
- * @param cert_status_creator The certificate status creator
- * @param status_pv the status pv
- * @param certs_db the database
- * @param cert_pv_prefix Specifies the prefix for all PVs published by this PVACMS.  Default `CERT`
- * @param issuer_id The issuer ID of this PVACMS.
- */
-bool postUpdateToNextCertNearingRenewal(const CertStatusFactory &cert_status_creator,
-                                  server::WildcardPV &status_pv,
-                                  const sql_ptr &certs_db,
-                                  const std::string &cert_pv_prefix,
-                                  const std::string &issuer_id) {
+bool postUpdateToNextCertNearingRenewal(const CertStatusFactory &creator, server::WildcardPV &status_pv,
+                                       const StoragePtr &certs_db, const std::string &cert_pv_prefix,
+                                       const std::string &issuer_id) {
     Guard G(status_update_lock);
-    bool updated{false};
-    SqliteStmt stmt;
-    std::string nearing_renewal_sql(SQL_CERT_NEARING_RENEWAL);
-    const std::vector<certstatus_t> pending_renewal_status{VALID};
-    nearing_renewal_sql += getValidStatusesClause(pending_renewal_status);
-    if (sqlite3_prepare_v2(certs_db.get(), nearing_renewal_sql.c_str(), -1, stmt.acquire(), nullptr) == SQLITE_OK) {
-        bindValidStatusClauses(stmt, pending_renewal_status);
-
-        if (sqlite3_step(stmt) == SQLITE_ROW) {
-            updated = true;
-            int64_t db_serial = sqlite3_column_int64(stmt, 0);
-            time_t renew_by = sqlite3_column_int64(stmt, 1);
-            const uint64_t serial = *reinterpret_cast<uint64_t *>(&db_serial);
-            try {
-                const std::string pv_name(getCertStatusURI(cert_pv_prefix, issuer_id, serial));
-                // Change the status date and nothing else
-                updateCertificateStatus(certs_db, serial, VALID, -1, {});
-                // Create a status that has a renewal due
-                const auto status_date = timeNow();
-                const auto cert_status = cert_status_creator.createPVACertificateStatus(serial, VALID, status_date,
-                    CertDate(timeNow()), renew_by, true);
-
-                // Post the status
-                postCertificateStatus(status_pv, pv_name, serial, cert_status);
-                log_info_printf(pvacmsmonitor, "%s ==> RENEWAL DUE\n", getCertId(issuer_id, serial).c_str());
-            } catch (const std::runtime_error &e) {
-                log_err_printf(pvacmsmonitor, "PVACMS Certificate Monitor Error: %s\n", e.what());
-            }
-        }
-        stmt.reset();
-    } else {
-        log_err_printf(pvacmsmonitor, "PVACMS Certificate Monitor Error: %s\n", sqlite3_errmsg(certs_db.get()));
+    storage::StatusEntry entry;
+    if (!certs_db->next(storage::MonitorSelection::RenewalHint, timeNow(), {VALID}, entry)) return false;
+    const auto serial = entry.serial;
+    try {
+        const auto name = getCertStatusURI(cert_pv_prefix, issuer_id, serial);
+        updateCertificateStatus(certs_db, serial, VALID, -1, {});
+        // Renewal hints omit the stored renewal deadline.
+        const auto status = creator.createPVACertificateStatus(
+            serial, VALID, timeNow(), CertDate(timeNow()), CertDate(time_t{0}), true);
+        postCertificateStatus(status_pv, name, serial, status);
+        log_info_printf(pvacmsmonitor, "%s ==> RENEWAL DUE\n", getCertId(issuer_id, serial).c_str());
+    } catch (const std::runtime_error &error) {
+        log_err_printf(pvacmsmonitor, "PVACMS Certificate Monitor Error: %s\n", error.what());
     }
-    return updated;
+    return true;
 }
 
-/**
- * @brief Post an update to the next certificate that is needs renewal
- *
- * This function will post an update to the next certificate that is needs renewal.
- * Certificates that need renewal are those that are in the VALID, PENDING_APPROVAL, or PENDING state,
- * and the renew_by time is now in the past.
- *
- * We can change the status of the certificate to PENDING_RENEWAL and post the status to the shared wildcard PV.
- *
- * Return true if we updated anything
- *
- * @param cert_status_creator The certificate status creator
- * @param status_pv the status pv
- * @param certs_db the database
- * @param cert_pv_prefix Specifies the prefix for all PVs published by this PVACMS.  Default `CERT`
- * @param issuer_id The issuer ID of this PVACMS.
- */
-bool postUpdateToNextCertToNeedRenewal(const CertStatusFactory &cert_status_creator,
-                                  server::WildcardPV &status_pv,
-                                  const sql_ptr &certs_db,
-                                  const std::string &cert_pv_prefix,
-                                  const std::string &issuer_id) {
+bool postUpdateToNextCertToNeedRenewal(const CertStatusFactory &creator, server::WildcardPV &status_pv,
+                                      const StoragePtr &certs_db, const std::string &cert_pv_prefix,
+                                      const std::string &issuer_id) {
     Guard G(status_update_lock);
-    bool updated{false};
-    SqliteStmt stmt;
-    std::string pending_renewal_sql(SQL_CERT_TO_PENDING_RENEWAL);
-    const std::vector<certstatus_t> pending_renewal_status{VALID};
-    pending_renewal_sql += getValidStatusesClause(pending_renewal_status);
-    if (sqlite3_prepare_v2(certs_db.get(), pending_renewal_sql.c_str(), -1, stmt.acquire(), nullptr) == SQLITE_OK) {
-        bindValidStatusClauses(stmt, pending_renewal_status);
-
-        if (sqlite3_step(stmt) == SQLITE_ROW) {
-            updated = true;
-            int64_t db_serial = sqlite3_column_int64(stmt, 0);
-            const uint64_t serial = *reinterpret_cast<uint64_t *>(&db_serial);
-            try {
-                const std::string pv_name(getCertStatusURI(cert_pv_prefix, issuer_id, serial));
-                updateCertificateStatus(certs_db, serial, PENDING_RENEWAL, -1, {VALID, PENDING_APPROVAL, PENDING});
-                const auto status_date = timeNow();
-                const auto db_cert = getCertificateValidity(certs_db, serial);
-                const auto cert_status = cert_status_creator.createPVACertificateStatus(
-                    serial, PENDING_RENEWAL, status_date, CertDate(timeNow()),
-                    CertDate(db_cert.renew_by), false);
-                postCertificateStatus(status_pv, pv_name, serial, cert_status);
-                log_info_printf(pvacmsmonitor, "%s ==> PENDING_RENEWAL\n", getCertId(issuer_id, serial).c_str());
-            } catch (const std::runtime_error &e) {
-                log_err_printf(pvacmsmonitor, "PVACMS Certificate Monitor Error: %s\n", e.what());
-            }
-        }
-        stmt.reset();
-    } else {
-        log_err_printf(pvacmsmonitor, "PVACMS Certificate Monitor Error: %s\n", sqlite3_errmsg(certs_db.get()));
+    storage::StatusEntry entry;
+    if (!certs_db->next(storage::MonitorSelection::RenewalDue, timeNow(), {VALID}, entry)) return false;
+    const auto serial = entry.serial;
+    try {
+        const auto name = getCertStatusURI(cert_pv_prefix, issuer_id, serial);
+        updateCertificateStatus(certs_db, serial, PENDING_RENEWAL, -1, {VALID, PENDING_APPROVAL, PENDING});
+        const auto status_date = timeNow();
+        const auto validity = getCertificateValidity(certs_db, serial);
+        const auto status = creator.createPVACertificateStatus(
+            serial, PENDING_RENEWAL, status_date, CertDate(timeNow()), CertDate(validity.renew_by), false);
+        postCertificateStatus(status_pv, name, serial, status);
+        log_info_printf(pvacmsmonitor, "%s ==> PENDING_RENEWAL\n", getCertId(issuer_id, serial).c_str());
+    } catch (const std::runtime_error &error) {
+        log_err_printf(pvacmsmonitor, "PVACMS Certificate Monitor Error: %s\n", error.what());
     }
-    return updated;
+    return true;
 }
 
-/**
- * @brief Post an update to the next certificate status that is about to become invalid
- *
- * This function will post an update to the next certificate status that is becoming invalid.
- *
- * Return true if we updated anything
- *
- * @param cert_status_creator The certificate status creator
- * @param status_pv the status pv
- * @param certs_db the database
- * @param cert_pv_prefix Specifies the prefix for all PVs published by this PVACMS.  Default `CERT`
- * @param issuer_id The issuer ID of this PVACMS.
- */
-bool postUpdatesToNextCertStatusToBecomeInvalid(const CertStatusFactory &cert_status_creator,
-                                  server::WildcardPV &status_pv,
-                                  const sql_ptr &certs_db,
-                                  const std::string &cert_pv_prefix,
-                                  const std::string &issuer_id) {
+bool postUpdatesToNextCertStatusToBecomeInvalid(const CertStatusFactory &creator, server::WildcardPV &status_pv,
+                                                const StoragePtr &certs_db, const std::string &cert_pv_prefix,
+                                                const std::string &issuer_id) {
     Guard G(status_update_lock);
-    bool updated{false};
-    SqliteStmt stmt;
-    std::string cert_status_nearly_invalid_sql(SQL_CERT_STATUS_NEARLY_INVALID);
-    if (sqlite3_prepare_v2(certs_db.get(), cert_status_nearly_invalid_sql.c_str(), -1, stmt.acquire(), nullptr) == SQLITE_OK) {
-        sqlite3_bind_int64(stmt, sqlite3_bind_parameter_index(stmt, ":status_validity"), (cert_status_creator.cert_status_validity_mins_*60) + cert_status_creator.cert_status_validity_secs_);
-        bindValidStatusClauses(stmt);
-
-        if (sqlite3_step(stmt) == SQLITE_ROW) {
-            updated = true;
-            int64_t db_serial = sqlite3_column_int64(stmt, 0);
-            auto status = static_cast<certstatus_t>(sqlite3_column_int(stmt, 1));
-            const uint64_t serial = *reinterpret_cast<uint64_t *>(&db_serial);
-            try {
-                const std::string pv_name(getCertStatusURI(cert_pv_prefix, issuer_id, serial));
-                touchCertificateStatus(certs_db, serial);
-                const auto status_date = timeNow();
-                const auto db_cert = getCertificateValidity(certs_db, serial);
-                const auto cert_status = cert_status_creator.createPVACertificateStatus(
-                    serial, status, status_date, CertDate(timeNow()),
-                    CertDate(db_cert.renew_by), false);
-                postCertificateStatus(status_pv, pv_name, serial, cert_status);
-                log_info_printf(pvacmsmonitor, "%s Certificate Status Keep Alive\n", getCertId(issuer_id, serial).c_str());
-            } catch (const std::runtime_error &e) {
-                log_err_printf(pvacmsmonitor, "PVACMS Certificate Monitor Error: %s\n", e.what());
-            }
-        }
-        stmt.reset();
-    } else {
-        log_err_printf(pvacmsmonitor, "PVACMS Certificate Monitor Error: %s\n", sqlite3_errmsg(certs_db.get()));
+    storage::StatusEntry entry;
+    if (!certs_db->next(storage::MonitorSelection::StatusRefresh, timeNow(), {}, entry,
+                        creator.cert_status_validity_mins_ * 60 + creator.cert_status_validity_secs_)) return false;
+    const auto serial = entry.serial;
+    try {
+        const auto name = getCertStatusURI(cert_pv_prefix, issuer_id, serial);
+        touchCertificateStatus(certs_db, serial);
+        const auto status_date = timeNow();
+        const auto validity = getCertificateValidity(certs_db, serial);
+        const auto status = creator.createPVACertificateStatus(
+            serial, static_cast<certstatus_t>(entry.status), status_date, CertDate(timeNow()),
+            CertDate(validity.renew_by), false);
+        postCertificateStatus(status_pv, name, serial, status);
+        log_info_printf(pvacmsmonitor, "%s Certificate Status Keep Alive\n", getCertId(issuer_id, serial).c_str());
+    } catch (const std::runtime_error &error) {
+        log_err_printf(pvacmsmonitor, "PVACMS Certificate Monitor Error: %s\n", error.what());
     }
-    return updated;
+    return true;
 }
-
 /**
  * @brief Post an update to the next certificates that are expiring
  *
@@ -3512,49 +2698,24 @@ bool postUpdatesToNextCertStatusToBecomeInvalid(const CertStatusFactory &cert_st
  * @param status_monitor_params The status monitor parameters
  * @return true if we should continue to run the loop, false if we should exit
  */
-/**
- * @brief Tell every certificate this service is answering for that the authority above them
- * has changed.
- *
- * None of these certificates has changed; what they are told has. Only the ones a client is
- * actually watching are posted to, because a status nobody is subscribed to is composed again
- * the moment somebody asks.
- *
- * @param cert_status_creator composes each status, already carrying the new certificate status
- * @param status_monitor_params the certificates database and the channel to post on
- */
-void postAuthorityChangeToWatchers(const CertStatusFactory &cert_status_creator,
-                                   const StatusMonitor &status_monitor_params) {
+void postAuthorityChangeToWatchers(const CertStatusFactory &creator, const StatusMonitor &params) {
     Guard G(status_update_lock);
-    auto &certs_db = status_monitor_params.certs_db_;
-    const auto &prefix = status_monitor_params.config_.getCertPvPrefix();
-    const auto &issuer_id = status_monitor_params.issuer_id_;
-
-    SqliteStmt stmt;
-    if (sqlite3_prepare_v2(certs_db.get(), SQL_CERT_CURRENTLY_ANSWERABLE, -1, stmt.acquire(), nullptr) != SQLITE_OK) {
-        log_err_printf(pvacmsmonitor, "PVACMS Certificate Monitor Error: %s\n", sqlite3_errmsg(certs_db.get()));
-        return;
-    }
-    sqlite3_bind_int64(stmt, sqlite3_bind_parameter_index(stmt, ":now"), timeNow());
-
+    const auto &prefix = params.config_.getCertPvPrefix();
     unsigned posted = 0;
-    while (sqlite3_step(stmt) == SQLITE_ROW) {
-        int64_t db_serial = sqlite3_column_int64(stmt, 0);
-        const auto status = static_cast<certstatus_t>(sqlite3_column_int(stmt, 1));
-        const uint64_t serial = *reinterpret_cast<uint64_t *>(&db_serial);
-        const std::string pv_name(getCertStatusURI(prefix, issuer_id, serial));
-        if (!status_monitor_params.status_pv_.isOpen(pv_name)) continue;
+    for (const auto &entry : params.certs_db_->answerable(timeNow())) {
+        const auto name = getCertStatusURI(prefix, params.issuer_id_, entry.serial);
+        if (!params.status_pv_.isOpen(name)) continue;
         try {
-            const auto db_cert = getCertificateValidity(certs_db, serial);
-            const auto cert_status = cert_status_creator.createPVACertificateStatus(
-                serial, status, timeNow(), CertDate(timeNow()), CertDate(db_cert.renew_by), false);
-            postCertificateStatus(status_monitor_params.status_pv_, pv_name, serial, cert_status);
+            const auto validity = getCertificateValidity(params.certs_db_, entry.serial);
+            const auto status = creator.createPVACertificateStatus(
+                entry.serial, static_cast<certstatus_t>(entry.status), timeNow(), CertDate(timeNow()),
+                CertDate(validity.renew_by), false);
+            postCertificateStatus(params.status_pv_, name, entry.serial, status);
             ++posted;
-        } catch (const std::runtime_error &e) {
-            log_err_printf(pvacmsmonitor, "PVACMS Certificate Monitor Error: %s\n", e.what());
+        } catch (const std::runtime_error &error) {
+            log_err_printf(pvacmsmonitor, "PVACMS Certificate Monitor Error: %s\n", error.what());
         }
     }
-    stmt.reset();
     log_info_printf(pvacmsmonitor, "Authority certificate status changed: told %u watched certificates\n", posted);
 }
 
@@ -3982,7 +3143,7 @@ using cms::cluster::ClusterSyncPublisher;
         // And, get all configured authn configs
         auto authn_config_map = getAuthNConfigMap();
 
-        pvxs::sql_ptr certs_db;
+        cms::storage::StoragePtr certs_db;
         auto program_name = argv[0];
         bool verbose = false;
         std::string admin_name;

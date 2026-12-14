@@ -353,29 +353,6 @@ bool isDateField(const FilterField field) {
     }
 }
 
-bool isComparisonField(const FilterField field) {
-    switch (field) {
-        case FilterField::IssuedBefore: case FilterField::IssuedAfter:
-        case FilterField::ExpiresBefore: case FilterField::ExpiresAfter:
-        case FilterField::RenewBefore: case FilterField::RenewAfter:
-        case FilterField::ChangedBefore: case FilterField::ChangedAfter:
-            return true;
-        default:
-            return false;
-    }
-}
-
-/** A `*_before` field looks forward from now; a `*_after` field looks back. */
-bool comparisonLooksForward(const FilterField field) {
-    switch (field) {
-        case FilterField::IssuedBefore: case FilterField::ExpiresBefore:
-        case FilterField::RenewBefore: case FilterField::ChangedBefore:
-            return true;
-        default:
-            return false;
-    }
-}
-
 class Parser {
   public:
     Parser(const std::string &expression, std::vector<Token> tokens, const time_t now)
@@ -621,7 +598,7 @@ class Parser {
 
 
 /////////////////////////////////////////////////////////////////////////////
-// Negation normal form, the query condition, and matching
+// Negation normal form and matching
 /////////////////////////////////////////////////////////////////////////////
 
 /**
@@ -666,147 +643,6 @@ std::unique_ptr<FilterNode> toNegationNormalForm(const FilterNode &node, const b
         }
     }
     return out;
-}
-
-/** The column a field reads, or nothing where the field is not a column. */
-const char *columnOf(const FilterField field) {
-    switch (field) {
-        case FilterField::Serial: return "serial";
-        case FilterField::Name: return "CN";
-        case FilterField::Org: return "O";
-        // A certificate may carry several units, one row each, so the test runs inside a
-        // subquery over the child table rather than against a column on certs. See
-        // conditionFor, which wraps whatever is built here.
-        case FilterField::Unit: return "u.value";
-        case FilterField::Country: return "C";
-        case FilterField::State: return "status";
-        case FilterField::Issued: case FilterField::IssuedBefore: case FilterField::IssuedAfter: return "not_before";
-        case FilterField::Expires: case FilterField::ExpiresBefore: case FilterField::ExpiresAfter: return "not_after";
-        case FilterField::RenewBy: case FilterField::RenewBefore: case FilterField::RenewAfter: return "renew_by";
-        case FilterField::Changed: case FilterField::ChangedBefore: case FilterField::ChangedAfter:
-            return "status_date";
-        default: return nullptr;  // id and issuer are not columns
-    }
-}
-
-/** Escapes the characters LIKE treats specially, then turns `*` into the wildcard LIKE uses. */
-std::string toLikePattern(const std::string &text, bool &has_wildcard) {
-    std::string out;
-    has_wildcard = false;
-    for (size_t i = 0; i < text.size(); ++i) {
-        const char c = text[i];
-        if (c == '\\' && i + 1 < text.size() && text[i + 1] == '*') {
-            out += "*";  // an escaped asterisk is a literal one
-            ++i;
-            continue;
-        }
-        if (c == '*') { out += '%'; has_wildcard = true; continue; }
-        // Escaped so a value containing one of these matches only itself.
-        if (c == '%' || c == '_' || c == '\\') { out += '\\'; }
-        out += c;
-    }
-    return out;
-}
-
-/** Whether a test can be turned into a condition at all. */
-bool isPushable(const FilterNode &test) {
-    if (columnOf(test.field) == nullptr) return false;
-    for (const auto &value : test.values) {
-        if (value.kind == FilterValueKind::Regex) return false;
-    }
-    return !test.values.empty();
-}
-
-/** Builds one test's condition, appending anything it needs bound. */
-std::string conditionFor(const FilterNode &test, const bool negated, std::vector<FilterValue> &bindings) {
-    const auto *column = columnOf(test.field);
-    std::string joined;
-
-    for (const auto &value : test.values) {
-        std::string one;
-        switch (value.kind) {
-            case FilterValueKind::Status:
-            case FilterValueKind::Number:
-                one = std::string(column) + " = ?";
-                bindings.push_back(value);
-                break;
-
-            case FilterValueKind::Instant:
-                if (isComparisonField(test.field)) {
-                    one = std::string(column) + (comparisonLooksForward(test.field) ? " <= ?" : " >= ?");
-                    bindings.push_back(value);
-                } else {
-                    one = std::string(column) + " >= ? AND " + column + " < ?";
-                    FilterValue from = value, to = value;
-                    to.number = value.number_end ? value.number_end : value.number + 1;
-                    bindings.push_back(from);
-                    bindings.push_back(to);
-                }
-                break;
-
-            case FilterValueKind::DayRange: {
-                one = std::string(column) + " >= ? AND " + column + " < ?";
-                FilterValue from = value, to = value;
-                to.number = value.number_end;
-                bindings.push_back(from);
-                bindings.push_back(to);
-                break;
-            }
-
-            case FilterValueKind::Text: {
-                bool has_wildcard = false;
-                FilterValue bound = value;
-                bound.text = toLikePattern(value.text, has_wildcard);
-                if (has_wildcard) {
-                    one = std::string(column) + " LIKE ? ESCAPE '\\'";
-                } else {
-                    // Text matching is case-insensitive everywhere, so an exact test says so.
-                    one = std::string(column) + " = ? COLLATE NOCASE";
-                }
-                bindings.push_back(bound);
-                break;
-            }
-
-            case FilterValueKind::Regex:
-                return "1";  // never reached: a regular expression is not pushable
-        }
-        // The units live one row per value in a child table, so the test asks whether any of a
-        // certificate's rows satisfies it. That makes `unit:beamline` find a certificate whose
-        // units are staff inside beamline, which naming an outer unit is meant to do.
-        if (test.field == FilterField::Unit)
-            one = "EXISTS (SELECT 1 FROM cert_subject_units u WHERE u.serial = c.serial AND (" + one + "))";
-        joined += (joined.empty() ? "(" : " OR ") + one;
-    }
-    joined += ")";
-    return negated ? "NOT " + joined : joined;
-}
-
-/** Walks the negation normal form, building the condition. */
-std::string buildCondition(const FilterNode &node, std::vector<FilterValue> &bindings) {
-    switch (node.kind) {
-        case FilterNode::Kind::Test:
-            // Not a column, or a pattern the database cannot run: let everything through here
-            // and leave it to the pass over the rows.
-            return isPushable(node) ? conditionFor(node, false, bindings) : "1";
-
-        case FilterNode::Kind::Not: {
-            const auto &test = *node.children.front();
-            if (test.kind != FilterNode::Kind::Test || !isPushable(test)) return "1";
-            return conditionFor(test, true, bindings);
-        }
-
-        case FilterNode::Kind::And:
-        case FilterNode::Kind::Or: {
-            const char *joiner = node.kind == FilterNode::Kind::And ? " AND " : " OR ";
-            std::string out;
-            for (const auto &child : node.children) {
-                out += (out.empty() ? "(" : joiner) + buildCondition(*child, bindings);
-            }
-            out += ")";
-            return out;
-        }
-    }
-    return "1";
 }
 
 /////////////////////////////////////////////////////////////////////////////
@@ -970,7 +806,6 @@ CertFilter CertFilter::parse(const std::string &expression, const time_t now) {
     const auto parsed = parser.run();
 
     filter.root_ = toNegationNormalForm(*parsed, false);
-    filter.where_clause_ = buildCondition(*filter.root_, filter.bindings_);
     return filter;
 }
 

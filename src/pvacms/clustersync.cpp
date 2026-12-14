@@ -15,10 +15,7 @@
 
 #include <pvxs/log.h>
 
-#include <sqlite3.h>
-
 #include "pvacmsVersion.h"
-#include "sqlitestmt.h"
 
 DEFINE_LOGGER(pvacmscluster, "cms.certs.cluster");
 
@@ -144,7 +141,7 @@ server::Source::List SyncSource::onList() {
     return List{names_, false};
 }
 
-Value serializeCertsTable(sqlite3 *certs_db,
+Value serializeCertsTable(storage::CertificateStorage *certs_db,
                           const std::string &node_id,
                           const std::vector<ClusterMember> &members,
                           const Value &prototype) {
@@ -164,34 +161,24 @@ Value serializeCertsTable(sqlite3 *certs_db,
     }
     val["members"] = members_arr.freeze();
 
-    SqliteStmt stmt;
-    if (sqlite3_prepare_v2(certs_db, SQL_SYNC_SELECT_ALL_CERTS, -1, stmt.acquire(), nullptr) != SQLITE_OK) {
-        throw std::runtime_error(std::string("Failed to query certs: ") + sqlite3_errmsg(certs_db));
-    }
-
     std::vector<Value> cert_rows;
-    while (sqlite3_step(stmt) == SQLITE_ROW) {
+    for (const auto &record : certs_db->snapshot()) {
         auto row = val["certs"].allocMember();
-        row["serial"] = sqlite3_column_int64(stmt, 0);
-        auto col_text = [&](const int col) -> std::string {
-            const auto txt = sqlite3_column_text(stmt, col);
-            return txt ? reinterpret_cast<const char*>(txt) : "";
-        };
-        row["skid"] = col_text(1);
-        row["cn"] = col_text(2);
-        row["o"] = col_text(3);
-        row["ou"] = col_text(4);
-        row["c"] = col_text(5);
-        row["approved"] = sqlite3_column_int(stmt, 6);
-        row["not_before"] = sqlite3_column_int64(stmt, 7);
-        row["not_after"] = sqlite3_column_int64(stmt, 8);
-        row["renew_by"] = sqlite3_column_int64(stmt, 9);
-        row["renewal_due"] = sqlite3_column_int(stmt, 10);
-        row["status"] = sqlite3_column_int(stmt, 11);
-        row["status_date"] = sqlite3_column_int64(stmt, 12);
+        row["serial"] = static_cast<int64_t>(record.serial);
+        row["skid"] = record.skid;
+        row["cn"] = record.cn;
+        row["o"] = record.o;
+        row["ou"] = record.ou;
+        row["c"] = record.c;
+        row["approved"] = record.approved;
+        row["not_before"] = record.not_before;
+        row["not_after"] = record.not_after;
+        row["renew_by"] = record.renew_by;
+        row["renewal_due"] = static_cast<int32_t>(record.renewal_due);
+        row["status"] = record.status;
+        row["status_date"] = record.status_date;
         cert_rows.push_back(std::move(row));
     }
-    stmt.reset();
 
     shared_array<Value> certs_arr(cert_rows.size());
     for (size_t i = 0; i < cert_rows.size(); i++) certs_arr[i] = std::move(cert_rows[i]);
@@ -203,7 +190,7 @@ Value serializeCertsTable(sqlite3 *certs_db,
 ClusterSyncPublisher::ClusterSyncPublisher(const std::string &node_id,
                                            const std::string &issuer_id,
                                            const std::string &pv_prefix,
-                                           sqlite3 *certs_db,
+                                           storage::CertificateStorage *certs_db,
                                            const ::pvxs::ossl_ptr<EVP_PKEY> &cert_auth_pkey,
                                            epicsMutex &status_update_lock)
     : node_id_(node_id)
@@ -348,41 +335,31 @@ void ClusterSyncPublisher::publishCertChange(int64_t serial) {
         sync_source_->prototype_ = makeClusterSyncValue();
     }
 
-    SqliteStmt stmt;
-    if (sqlite3_prepare_v2(certs_db_, SQL_SYNC_SELECT_CERT_BY_SERIAL, -1, stmt.acquire(), nullptr) != SQLITE_OK) {
-        log_err_printf(pvacmscluster, "Failed to query cert %lld: %s\n",
-                       static_cast<long long>(serial), sqlite3_errmsg(certs_db_));
+    storage::Certificate record;
+    try {
+        if (!certs_db_->readForSync(static_cast<uint64_t>(serial), record)) {
+            log_warn_printf(pvacmscluster, "Cert %lld not found for incremental publish\n",
+                            static_cast<long long>(serial));
+            return;
+        }
+    } catch (const std::runtime_error &error) {
+        log_err_printf(pvacmscluster, "%s\n", error.what());
         return;
     }
-    sqlite3_bind_int64(stmt, 1, serial);
-
-    if (sqlite3_step(stmt) != SQLITE_ROW) {
-        stmt.reset();
-        log_warn_printf(pvacmscluster, "Cert %lld not found for incremental publish\n",
-                        static_cast<long long>(serial));
-        return;
-    }
-
-    auto col_text = [&](int col) -> std::string {
-        const auto txt = sqlite3_column_text(stmt, col);
-        return txt ? reinterpret_cast<const char*>(txt) : "";
-    };
-
     CertUpdate update;
-    update.serial      = sqlite3_column_int64(stmt, 0);
-    update.skid        = col_text(1);
-    update.cn          = col_text(2);
-    update.o           = col_text(3);
-    update.ou          = col_text(4);
-    update.c           = col_text(5);
-    update.approved    = sqlite3_column_int(stmt, 6);
-    update.not_before  = sqlite3_column_int64(stmt, 7);
-    update.not_after   = sqlite3_column_int64(stmt, 8);
-    update.renew_by    = sqlite3_column_int64(stmt, 9);
-    update.renewal_due = sqlite3_column_int(stmt, 10);
-    update.status      = sqlite3_column_int(stmt, 11);
-    update.status_date = sqlite3_column_int64(stmt, 12);
-    stmt.reset();
+    update.serial = static_cast<int64_t>(record.serial);
+    update.skid = record.skid;
+    update.cn = record.cn;
+    update.o = record.o;
+    update.ou = record.ou;
+    update.c = record.c;
+    update.approved = record.approved;
+    update.not_before = record.not_before;
+    update.not_after = record.not_after;
+    update.renew_by = record.renew_by;
+    update.renewal_due = record.renewal_due;
+    update.status = record.status;
+    update.status_date = record.status_date;
 
     appendToLog(std::move(update));
 

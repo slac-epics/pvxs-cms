@@ -18,6 +18,7 @@
 #include <pvxs/unittest.h>
 
 #include "certfilter.h"
+#include "sqlitefilter.h"
 #include "certstatus.h"
 
 using namespace pvxs;
@@ -111,9 +112,9 @@ void testTypeIsDecidedInMemoryNotInTheQuery() {
     testDiag("A type test widens the condition rather than narrowing it");
 
     const auto filter = CertFilter::parse("type:IOC", kNow);
-    testOk(filter.whereClause().find("type") == std::string::npos,
+    testOk(cms::storage::compileSqliteFilter(filter).condition.find("type") == std::string::npos,
            "The query does not mention a column that does not exist");
-    testOk1(filter.bindings().empty());
+    testOk1(cms::storage::compileSqliteFilter(filter).bindings.empty());
 }
 
 void testTypeCombinesWithTheRestOfAnExpression() {
@@ -173,8 +174,8 @@ void testTextThatLooksLikeAPatternIsLiteral() {
     const auto filter = CertFilter::parse("org:100%", kNow);
     testOk1(filter.matches(rowFor("a", "100%", {}, VALID)));
     testOk1(!filter.matches(rowFor("a", "100 percent", {}, VALID)));
-    testOk(filter.whereClause().find("ESCAPE") == std::string::npos ||
-               filter.whereClause().find("LIKE") != std::string::npos,
+    testOk(cms::storage::compileSqliteFilter(filter).condition.find("ESCAPE") == std::string::npos ||
+               cms::storage::compileSqliteFilter(filter).condition.find("LIKE") != std::string::npos,
            "The condition treats it as an exact value or escapes it");
 }
 
@@ -185,8 +186,8 @@ void testRegularExpressions() {
     testOk1(!filter.matches(rowFor("upstream", "SLAC", {}, VALID)));
     // The database cannot run one, so the condition must let everything through and leave it
     // to the pass over the rows.
-    testOk(filter.whereClause() == "1", "A pattern is not pushed into the query (%s)",
-           filter.whereClause().c_str());
+    testOk(cms::storage::compileSqliteFilter(filter).condition == "1", "A pattern is not pushed into the query (%s)",
+           cms::storage::compileSqliteFilter(filter).condition.c_str());
 }
 
 // A "before" field looks forward from now and an "after" field looks back, so both read the way
@@ -255,7 +256,7 @@ void testTheConditionOnlyWidens() {
     testDiag("The query condition may only widen; the pass over rows decides");
 
     const auto filter = CertFilter::parse("org:SLAC and name:/^beam/", kNow);
-    testOk(filter.whereClause().find("O = ?") != std::string::npos, "The column test is pushed into the query");
+    testOk(cms::storage::compileSqliteFilter(filter).condition.find("O = ?") != std::string::npos, "The column test is pushed into the query");
 
     // Both rows satisfy the pushed part; only one satisfies the whole expression.
     testOk1(filter.matches(rowFor("beamline", "SLAC", {}, VALID)));
@@ -341,9 +342,9 @@ void testAnAuthorityCanBeNamedInFull() {
 void testValuesAreBoundNotPastedIn() {
     testDiag("A value never appears in the condition text");
     const auto filter = CertFilter::parse("org:'; DROP TABLE certs; --'", kNow);
-    testOk(filter.whereClause().find("DROP") == std::string::npos, "The value is not in the condition (%s)",
-           filter.whereClause().c_str());
-    testEq(filter.bindings().size(), size_t(1));
+    testOk(cms::storage::compileSqliteFilter(filter).condition.find("DROP") == std::string::npos, "The value is not in the condition (%s)",
+           cms::storage::compileSqliteFilter(filter).condition.c_str());
+    testEq(cms::storage::compileSqliteFilter(filter).bindings.size(), size_t(1));
 }
 
 /////////////////////////////////////////////////////////////////////////////

@@ -8,6 +8,7 @@ include $(TOP)/configure/CONFIG
 COMMON_DIR     = $(TOP)/src/common
 AUTHN_DIR      = $(TOP)/src/authn
 PVACMS_DIR     = $(TOP)/src/pvacms
+STORAGE_DIR    = $(TOP)/src/storage
 AUTHN_STD_DIR  = $(AUTHN_DIR)/std
 CLI11_BUNDLE   = $(TOP)/bundle/CLI11
 
@@ -21,6 +22,7 @@ USR_CPPFLAGS += -I$(COMMON_DIR)
 USR_CPPFLAGS += -I$(AUTHN_DIR)
 USR_CPPFLAGS += -I$(AUTHN_STD_DIR)
 USR_CPPFLAGS += -I$(CLI11_BUNDLE)/include
+USR_CPPFLAGS += -I$(STORAGE_DIR)
 
 USR_CPPFLAGS += -I$(TOP)/certs -I$(TOP)/bundle/CLI11/include
 USR_CPPFLAGS += -DPVXS_ENABLE_EXPERT_API
@@ -28,6 +30,7 @@ USR_CPPFLAGS += -DPVXS_ENABLE_EXPERT_API
 SRC_DIRS += $(COMMON_DIR)
 SRC_DIRS += $(AUTHN_DIR)
 SRC_DIRS += $(PVACMS_DIR)
+SRC_DIRS += $(STORAGE_DIR)
 SRC_DIRS += $(TOP)/src/tools/pvxcert
 
 # Common sources
@@ -111,6 +114,18 @@ testsqlitehardening_SRCS += sqlitehardening.cpp
 testsqlitehardening_LIBS += pvxsIoc dbRecStd dbCore ca
 testsqlitehardening_SYS_LIBS += sqlite3
 
+TESTS += testcertstorage
+TESTPROD_HOST += testcertstorage
+testcertstorage_SRCS += testcertstorage.cpp
+testcertstorage_SRCS += sqlitestorage.cpp
+testcertstorage_SRCS += sqlitefilter.cpp
+testcertstorage_SRCS += sqlitehardening.cpp
+testcertstorage_SRCS += certsubjectunits.cpp
+testcertstorage_SRCS += certlist.cpp
+testcertstorage_SRCS += certfilter.cpp
+testcertstorage_LIBS += pvxsIoc dbRecStd dbCore ca
+testcertstorage_SYS_LIBS += sqlite3
+
 # Test the certificate listing: the rendering a control room display depends on, and
 # that the served result really is a normative table so a display needs no support for it
 TESTS += testcertlist
@@ -118,6 +133,9 @@ TESTPROD_HOST += testcertlist
 testcertlist_SRCS += testcertlist.cpp
 testcertlist_SRCS += certlist.cpp
 testcertlist_SRCS += certsubjectunits.cpp
+testcertlist_SRCS += sqlitestorage.cpp
+testcertlist_SRCS += sqlitefilter.cpp
+testcertlist_SRCS += sqlitehardening.cpp
 testcertlist_SRCS += certfilter.cpp
 testcertlist_SRCS += certlistprint.cpp
 testcertlist_LIBS += pvxsIoc dbRecStd dbCore ca
@@ -129,6 +147,7 @@ TESTS += testcertfilter
 TESTPROD_HOST += testcertfilter
 testcertfilter_SRCS += testcertfilter.cpp
 testcertfilter_SRCS += certfilter.cpp
+testcertfilter_SRCS += sqlitefilter.cpp
 testcertfilter_LIBS += pvxsIoc dbRecStd dbCore ca
 testcertfilter_SYS_LIBS += sqlite3
 
@@ -136,7 +155,6 @@ testcertfilter_SYS_LIBS += sqlite3
 # that must agree or verification can be bypassed, and the subject entries they become
 TESTS += testorgunits
 TESTPROD_HOST += testorgunits
-# Uses SQL_DUPS_SUBJECT from pvacms.h, whose sql_ptr is behind PVXS_ENABLE_PVACMS.
 testorgunits_CPPFLAGS += -DPVXS_ENABLE_PVACMS
 testorgunits_SRCS += testorgunits.cpp
 testorgunits_SRCS += certsubjectunits.cpp
@@ -192,6 +210,10 @@ testcluster_SRCS += clustertypes.cpp
 testcluster_SRCS += clustersync.cpp
 testcluster_SRCS += clusterctrl.cpp
 testcluster_SRCS += clusterdiscovery.cpp
+testcluster_SRCS += sqlitestorage.cpp
+testcluster_SRCS += sqlitefilter.cpp
+testcluster_SRCS += sqlitehardening.cpp
+testcluster_SRCS += certsubjectunits.cpp
 testcluster_SRCS += certfactory.cpp
 testcluster_SRCS += p12filefactory.cpp
 testcluster_SRCS += certfilefactory.cpp

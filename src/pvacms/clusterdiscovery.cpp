@@ -18,10 +18,8 @@
 #include <pvxs/log.h>
 
 #include <openssl/rand.h>
-#include <sqlite3.h>
 
 #include "pvacmsVersion.h"
-#include "sqlitestmt.h"
 
 DEFINE_LOGGER(pvacmscluster, "cms.certs.cluster");
 
@@ -75,7 +73,7 @@ void connTimerEntry(void *arg) {
  * @param issuer_id Certificate authority issuer identifier shared by all cluster members.
  * @param pv_prefix PVAccess PV name prefix used to build control channel names.
  * @param discovery_timeout_secs Timeout in seconds for the join RPC call.
- * @param certs_db SQLite database handle used to persist certificate state.
+ * @param certs_db Certificate storage used to persist certificate state.
  * @param cert_auth_pkey CA private key used to sign outgoing cluster messages.
  * @param cert_auth_pub_key CA public key used to verify incoming cluster messages.
  * @param status_update_lock Mutex protecting all certificate status updates.
@@ -88,7 +86,7 @@ ClusterDiscovery::ClusterDiscovery(std::string node_id,
                                    std::string pv_prefix,
                                    const uint32_t discovery_timeout_secs,
                                    bool skip_peer_identity_check,
-                                   sqlite3 *certs_db,
+                                   storage::CertificateStorage *certs_db,
                                    const ossl_ptr<EVP_PKEY> &cert_auth_pkey,
                                    const ossl_ptr<EVP_PKEY> &cert_auth_pub_key,
                                    epicsMutex &status_update_lock,
@@ -113,96 +111,39 @@ ClusterDiscovery::ClusterDiscovery(std::string node_id,
     };
 }
 
-SyncMergeResult applySyncSnapshot(sqlite3 *certs_db,
-                                   epicsMutex &status_update_lock,
-                                   const Value &snapshot) {
+SyncMergeResult applySyncSnapshot(storage::CertificateStorage *certs_db,
+                                  epicsMutex &status_update_lock, const Value &snapshot) {
     Guard G(status_update_lock);
     SyncMergeResult result;
-
     const auto certs_arr = snapshot["certs"].as<shared_array<const Value>>();
-    for (const auto & row : certs_arr) {
-        const auto serial = row["serial"].as<int64_t>();
-        const auto remote_status = static_cast<cms::cert::certstatus_t>(row["status"].as<int32_t>());
-
-        SqliteStmt check_stmt;
-        if (sqlite3_prepare_v2(certs_db, SQL_SYNC_CHECK_CERT_STATUS, -1, check_stmt.acquire(), nullptr) != SQLITE_OK)
-            continue;
-        sqlite3_bind_int64(check_stmt, sqlite3_bind_parameter_index(check_stmt, ":serial"), serial);
-
-        if (sqlite3_step(check_stmt) == SQLITE_ROW) {
-            const auto local_status = static_cast<cms::cert::certstatus_t>(sqlite3_column_int(check_stmt, 0));
-            check_stmt.reset();
-
-            if (!isValidStatusTransition(local_status, remote_status))
-                continue;
-
-            // Same-status transitions (e.g. VALID->VALID) are intentionally allowed to
-            // fall through to the UPDATE so renewal metadata (not_after, renew_by, ...)
-            // propagates across the cluster. The UPDATE is an idempotent field overwrite.
-
-            if (remote_status == cms::cert::REVOKED && local_status != cms::cert::REVOKED) {
-                result.revoked_skids.push_back(row["skid"].as<std::string>());
-            }
-
-            SqliteStmt upd_stmt;
-            if (sqlite3_prepare_v2(certs_db, SQL_SYNC_UPDATE_CERT, -1, upd_stmt.acquire(), nullptr) != SQLITE_OK)
-                continue;
-
-            auto bind_text = [&](const char *param, const char *field) {
-                const auto s = row[field].as<std::string>();
-                sqlite3_bind_text(upd_stmt, sqlite3_bind_parameter_index(upd_stmt, param), s.c_str(), -1, SQLITE_TRANSIENT);
-            };
-            bind_text(":skid", "skid");
-            bind_text(":CN", "cn");
-            bind_text(":O", "o");
-            bind_text(":OU", "ou");
-            bind_text(":C", "c");
-            sqlite3_bind_int(upd_stmt, sqlite3_bind_parameter_index(upd_stmt, ":approved"), row["approved"].as<int32_t>());
-            sqlite3_bind_int64(upd_stmt, sqlite3_bind_parameter_index(upd_stmt, ":not_before"), row["not_before"].as<int64_t>());
-            sqlite3_bind_int64(upd_stmt, sqlite3_bind_parameter_index(upd_stmt, ":not_after"), row["not_after"].as<int64_t>());
-            sqlite3_bind_int64(upd_stmt, sqlite3_bind_parameter_index(upd_stmt, ":renew_by"), row["renew_by"].as<int64_t>());
-            sqlite3_bind_int(upd_stmt, sqlite3_bind_parameter_index(upd_stmt, ":renewal_due"), row["renewal_due"].as<int32_t>());
-            sqlite3_bind_int(upd_stmt, sqlite3_bind_parameter_index(upd_stmt, ":status"), row["status"].as<int32_t>());
-            sqlite3_bind_int64(upd_stmt, sqlite3_bind_parameter_index(upd_stmt, ":status_date"), row["status_date"].as<int64_t>());
-            sqlite3_bind_int64(upd_stmt, sqlite3_bind_parameter_index(upd_stmt, ":serial"), serial);
-            sqlite3_step(upd_stmt);
-            upd_stmt.reset();
-            result.had_changes = true;
-        } else {
-            check_stmt.reset();
-            SqliteStmt ins_stmt;
-            if (sqlite3_prepare_v2(certs_db, SQL_SYNC_INSERT_CERT, -1, ins_stmt.acquire(), nullptr) != SQLITE_OK)
-                continue;
-
-            sqlite3_bind_int64(ins_stmt, sqlite3_bind_parameter_index(ins_stmt, ":serial"), serial);
-            auto bind_text = [&](const char *param, const char *field) {
-                const auto s = row[field].as<std::string>();
-                sqlite3_bind_text(ins_stmt, sqlite3_bind_parameter_index(ins_stmt, param), s.c_str(), -1, SQLITE_TRANSIENT);
-            };
-            bind_text(":skid", "skid");
-            bind_text(":CN", "cn");
-            bind_text(":O", "o");
-            bind_text(":OU", "ou");
-            bind_text(":C", "c");
-            sqlite3_bind_int(ins_stmt, sqlite3_bind_parameter_index(ins_stmt, ":approved"), row["approved"].as<int32_t>());
-            sqlite3_bind_int64(ins_stmt, sqlite3_bind_parameter_index(ins_stmt, ":not_before"), row["not_before"].as<int64_t>());
-            sqlite3_bind_int64(ins_stmt, sqlite3_bind_parameter_index(ins_stmt, ":not_after"), row["not_after"].as<int64_t>());
-            sqlite3_bind_int64(ins_stmt, sqlite3_bind_parameter_index(ins_stmt, ":renew_by"), row["renew_by"].as<int64_t>());
-            sqlite3_bind_int(ins_stmt, sqlite3_bind_parameter_index(ins_stmt, ":renewal_due"), row["renewal_due"].as<int32_t>());
-            sqlite3_bind_int(ins_stmt, sqlite3_bind_parameter_index(ins_stmt, ":status"), row["status"].as<int32_t>());
-            sqlite3_bind_int64(ins_stmt, sqlite3_bind_parameter_index(ins_stmt, ":status_date"), row["status_date"].as<int64_t>());
-            sqlite3_step(ins_stmt);
-            ins_stmt.reset();
-            result.had_changes = true;
-
-            if (remote_status == cms::cert::REVOKED) {
-                result.revoked_skids.push_back(row["skid"].as<std::string>());
-            }
-        }
+    for (const auto &row : certs_arr) {
+        storage::Certificate record;
+        record.serial = static_cast<uint64_t>(row["serial"].as<int64_t>());
+        record.status = row["status"].as<int32_t>();
+        bool exists = false;
+        int local_status = UNKNOWN;
+        if (!certs_db->peerStatus(record.serial, exists, local_status)) continue;
+        if (exists && !isValidStatusTransition(static_cast<certstatus_t>(local_status),
+                                               static_cast<certstatus_t>(record.status))) continue;
+        record.skid = row["skid"].as<std::string>();
+        record.cn = row["cn"].as<std::string>();
+        record.o = row["o"].as<std::string>();
+        record.ou = row["ou"].as<std::string>();
+        record.c = row["c"].as<std::string>();
+        record.approved = row["approved"].as<int32_t>();
+        record.not_before = row["not_before"].as<int64_t>();
+        record.not_after = row["not_after"].as<int64_t>();
+        record.renew_by = row["renew_by"].as<int64_t>();
+        record.renewal_due = row["renewal_due"].as<int32_t>();
+        record.status_date = row["status_date"].as<int64_t>();
+        if (exists && record.status == REVOKED && local_status != REVOKED)
+            result.revoked_skids.push_back(record.skid);
+        if (!certs_db->writePeer(record, exists)) continue;
+        result.had_changes = true;
+        if (!exists && record.status == REVOKED) result.revoked_skids.push_back(record.skid);
     }
     return result;
 }
-
 /**
  * @brief Verifies and applies an incoming sync snapshot from a peer node.
  * @param peer_node_id Unique identifier of the node that sent the update.

@@ -22,8 +22,8 @@
 #include "clusterctrl.h"
 #include "clustersync.h"
 #include "ownedptr.h"
+#include "certstorage.h"
 
-struct sqlite3;
 
 namespace cms {
 namespace cluster {
@@ -48,7 +48,7 @@ public:
      * @param issuer_id Certificate authority issuer identifier shared by all cluster members.
      * @param pv_prefix PVAccess PV name prefix used to build control channel names.
      * @param discovery_timeout_secs Timeout in seconds for the join RPC call.
-     * @param certs_db SQLite database handle used to persist certificate state.
+     * @param certs_db Certificate storage used to persist certificate state.
      * @param cert_auth_pkey CA private key used to sign outgoing cluster messages.
      * @param cert_auth_pub_key CA public key used to verify incoming cluster messages.
      * @param status_update_lock Mutex protecting all certificate status updates.
@@ -61,7 +61,7 @@ public:
                      std::string pv_prefix,
                      uint32_t discovery_timeout_secs,
                      bool skip_peer_identity_check,
-                     sqlite3 *certs_db,
+                     storage::CertificateStorage *certs_db,
                      const ::pvxs::ossl_ptr<EVP_PKEY> &cert_auth_pkey,
                      const ::pvxs::ossl_ptr<EVP_PKEY> &cert_auth_pub_key,
                      epicsMutex &status_update_lock,
@@ -118,7 +118,7 @@ private:
     std::string pv_prefix_;
     uint32_t discovery_timeout_secs_;
     bool skip_peer_identity_check_;
-    sqlite3 *certs_db_;
+    storage::CertificateStorage *certs_db_;
     const ::pvxs::ossl_ptr<EVP_PKEY> &cert_auth_pkey_;
     const ::pvxs::ossl_ptr<EVP_PKEY> &cert_auth_pub_key_;
     epicsMutex &status_update_lock_;
@@ -167,7 +167,7 @@ struct SyncMergeResult {
     bool had_changes{false};
 };
 
-SyncMergeResult applySyncSnapshot(sqlite3 *certs_db,
+SyncMergeResult applySyncSnapshot(storage::CertificateStorage *certs_db,
                                   epicsMutex &status_update_lock,
                                   const Value &snapshot);
 
