@@ -588,65 +588,66 @@ void onCreateCertificate(ConfigCms &config,
                          const ossl_shared_ptr<stack_st_X509> &cert_auth_cert_chain,
                          std::string issuer_id) {
     auto ccr = args["query"];
-
-    auto pub_key = ccr["pub_key"].as<std::string>();
-
-    if (pub_key.empty()) {
-        // We only want to get the trust-anchor if the pub key is empty.
-        // The certificate this manager signs with, and the chain above it. The chain has to go
-        // too: a keychain's trust anchor is a self-signed root, so a manager that signs from an
-        // intermediate certificate authority has to send the root above it or the asker is left
-        // holding an intermediate it can trust nothing by. A manager that is its own root has no
-        // chain and sends that one certificate.
-        auto pem_string = CertFactory::certAndCasToPemString(cert_auth_cert, cert_auth_cert_chain.get());
-
-        // Construct and return the reply
-        auto serial = CertStatusFactory::getSerialNumber(cert_auth_cert);
-        auto cert_id = getCertId(issuer_id, serial);
-        auto status_pv = getCertStatusURI(config.getCertPvPrefix(), cert_id);
-        auto reply(getCreatePrototype());
-        auto now(timeNow());
-        setValue<uint32_t>(reply, "value.index", VALID);
-        setValue<uint64_t>(reply, "timeStamp.secondsPastEpoch", now);
-        setValue<std::string>(reply, "state", CERT_STATE(VALID));
-        setValue<uint64_t>(reply, "serial", serial);
-        setValue<std::string>(reply, "issuer", issuer_id);
-        setValue<std::string>(reply, "cert_id", cert_id);
-        setValue<std::string>(reply, "status_pv", status_pv);
-        setValue<uint64_t>(reply, "renew_by", 0);
-        setValue<uint64_t>(reply, "expiration", 0);
-        setValue<std::string>(reply, "cert", pem_string);
-        op->reply(reply);
-        return;
-    }
-
-    // OK, it looks like we need to generate a certificate then ...
-
-    // First, make sure that we've updated any expired cert first
-    auto const full_skid = CertStatus::getFullSkId(pub_key);
-    auto cert_status_factory(
-        CertStatusFactory(cert_auth_cert, cert_auth_pkey, cert_auth_cert_chain, config.cert_status_validity_mins, 0, ocspStatus()));
-    postUpdateToNextCertToExpire(cert_status_factory,
-                                 shared_status_pv,
-                                 certs_db,
-                                 config.getCertPvPrefix(),
-                                 issuer_id,
-                                 full_skid);
-
-    // Get some initial fields from the request as we start the creation process
-    const auto now = timeNow();
-    auto type = getStructureValue<const std::string>(ccr, "type");
-    auto name = getStructureValue<const std::string>(ccr, "name");
-    auto organization = getStructureValue<const std::string>(ccr, "organization");
-    // The single-value field is required of every request, as it always has been; the repeatable
-    // one is not, because a client that predates it cannot send one. Read here, before anything
-    // else looks at the request, because reading is also what compares the two fields: a request
-    // whose fields disagree is refused before a verifier has a chance to inspect only one of them.
-    if (!ccr["organization_unit"]) throw std::runtime_error("organization_unit field not provided");
-    const auto organizational_units = getOrganizationalUnits(ccr);
-    auto usage = getStructureValue<uint16_t>(ccr, "usage");
-
+    // Declared here so a failure while reading the request can still name who asked
+    std::string name, organization;
     try {
+        auto pub_key = ccr["pub_key"].as<std::string>();
+
+        if (pub_key.empty()) {
+            // We only want to get the trust-anchor if the pub key is empty.
+            // The certificate this manager signs with, and the chain above it. The chain has to go
+            // too: a keychain's trust anchor is a self-signed root, so a manager that signs from an
+            // intermediate certificate authority has to send the root above it or the asker is left
+            // holding an intermediate it can trust nothing by. A manager that is its own root has no
+            // chain and sends that one certificate.
+            auto pem_string = CertFactory::certAndCasToPemString(cert_auth_cert, cert_auth_cert_chain.get());
+
+            // Construct and return the reply
+            auto serial = CertStatusFactory::getSerialNumber(cert_auth_cert);
+            auto cert_id = getCertId(issuer_id, serial);
+            auto status_pv = getCertStatusURI(config.getCertPvPrefix(), cert_id);
+            auto reply(getCreatePrototype());
+            auto now(timeNow());
+            setValue<uint32_t>(reply, "value.index", VALID);
+            setValue<uint64_t>(reply, "timeStamp.secondsPastEpoch", now);
+            setValue<std::string>(reply, "state", CERT_STATE(VALID));
+            setValue<uint64_t>(reply, "serial", serial);
+            setValue<std::string>(reply, "issuer", issuer_id);
+            setValue<std::string>(reply, "cert_id", cert_id);
+            setValue<std::string>(reply, "status_pv", status_pv);
+            setValue<uint64_t>(reply, "renew_by", 0);
+            setValue<uint64_t>(reply, "expiration", 0);
+            setValue<std::string>(reply, "cert", pem_string);
+            op->reply(reply);
+            return;
+        }
+
+        // OK, it looks like we need to generate a certificate then ...
+
+        // First, make sure that we've updated any expired cert first
+        auto const full_skid = CertStatus::getFullSkId(pub_key);
+        auto cert_status_factory(
+            CertStatusFactory(cert_auth_cert, cert_auth_pkey, cert_auth_cert_chain, config.cert_status_validity_mins, 0, ocspStatus()));
+        postUpdateToNextCertToExpire(cert_status_factory,
+                                     shared_status_pv,
+                                     certs_db,
+                                     config.getCertPvPrefix(),
+                                     issuer_id,
+                                     full_skid);
+
+        // Get some initial fields from the request as we start the creation process
+        const auto now = timeNow();
+        auto type = getStructureValue<const std::string>(ccr, "type");
+        name = getStructureValue<const std::string>(ccr, "name");
+        organization = getStructureValue<const std::string>(ccr, "organization");
+        // The single-value field is required of every request, as it always has been; the repeatable
+        // one is not, because a client that predates it cannot send one. Read here, before anything
+        // else looks at the request, because reading is also what compares the two fields: a request
+        // whose fields disagree is refused before a verifier has a chance to inspect only one of them.
+        if (!ccr["organization_unit"]) throw std::runtime_error("organization_unit field not provided");
+        const auto organizational_units = getOrganizationalUnits(ccr);
+        auto usage = getStructureValue<uint16_t>(ccr, "usage");
+
         time_t expiration, renew_by;
         auto no_status = ccr["no_status"].as<bool>();
 ;

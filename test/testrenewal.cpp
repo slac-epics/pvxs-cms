@@ -9,7 +9,7 @@
  * a request with another key does not renew, a certificate past its renew-by date returns to
  * VALID in place, and neither an older certificate with the same key nor one whose renew-by date
  * is its expiry is renewed in place. An administrator can revoke a certificate past its renew-by
- * date. PVACMS refuses a put to a listing view.
+ * date. PVACMS refuses a put to a listing view and answers a request it cannot read with an error.
  *
  * Dates are moved in the database so each step waits for one status-monitor pass, not for the
  * dates themselves.
@@ -292,7 +292,7 @@ MAIN(testrenewal) {
     const std::string database = work + "/certs.db";
     const std::string name = "renewal";
 
-    testPlan(21);
+    testPlan(22);
 
     const auto pvacms_port = std::to_string(freePort());
     const auto pvacms_env = isolatedEnvironment({
@@ -448,6 +448,13 @@ MAIN(testrenewal) {
     const auto view = "CERT:LIST:" + issuer.substr(0, 8) + ":EXPIRING";
     testOk(remoteError([&] { client.put(view).set("timeStamp.userTag", 4242).exec()->wait(10.0); }),
            "a put to a listing view is refused");
+    auto unreadable = pvxs::nt::NTURI({pvxs::members::String("type"), pvxs::members::String("name"),
+                                       pvxs::members::String("organization"), pvxs::members::String("country")})
+                          .call(std::string("std"), std::string("probe"), std::string("probe.example.org"),
+                                std::string("US"));
+    unreadable["path"] = "CERT:CREATE";
+    testOk(remoteError([&] { client.rpc("CERT:CREATE", unreadable).exec()->wait(10.0); }),
+           "a creation request without a public key is refused with an error");
 
     pvacms.stop();
     const int failures = testDone();
