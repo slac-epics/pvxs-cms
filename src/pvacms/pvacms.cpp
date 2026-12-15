@@ -674,12 +674,7 @@ void onCreateCertificate(ConfigCms &config,
                 throw std::runtime_error("CCR claims are invalid");
             state = VALID;
         } else {
-            state = PENDING_APPROVAL;
-            if ((IS_USED_FOR_(usage, cms::ssl::kForClientAndServer) && !config.cert_ioc_require_approval) ||
-                (IS_USED_FOR_(usage, cms::ssl::kForClient) && !config.cert_client_require_approval) ||
-                (IS_USED_FOR_(usage, cms::ssl::kForServer) && !config.cert_server_require_approval)) {
-                state = VALID;
-            }
+            state = config.requiresApproval(usage) ? PENDING_APPROVAL : VALID;
         }
 
         if (expiration > 0)
@@ -687,20 +682,21 @@ void onCreateCertificate(ConfigCms &config,
 
         // Set the Expiration date
         // Use a default expiration date if none specified by the client, or we have disabled custom durations
+        const auto usage_kind = cms::ssl::usageKind(usage);
         if ((config.cert_disallow_ioc_custom_duration || expiration <= 0) &&
-            IS_USED_FOR_(usage, cms::ssl::kForClientAndServer)) {
+            usage_kind == cms::ssl::UsageKind::Ioc) {
             expiration = now + CertDate::parseDuration(config.default_ioc_cert_validity);
             if (expiration > 0)
                 log_info_printf(pvacms, "Overriding requested expiration with default: %s\n", config.default_ioc_cert_validity.c_str());
         }
         else if ((config.cert_disallow_server_custom_duration || expiration <= 0) &&
-                 IS_USED_FOR_(usage, cms::ssl::kForServer)) {
+                 usage_kind == cms::ssl::UsageKind::Server) {
             expiration = now + CertDate::parseDuration(config.default_server_cert_validity);
             if (expiration > 0)
                 log_info_printf(pvacms, "Overriding requested expiration with default: %s\n", config.default_server_cert_validity.c_str());
         }
         else if ((config.cert_disallow_client_custom_duration || expiration <= 0) &&
-                 IS_USED_FOR_(usage, cms::ssl::kForClient)) {
+                 usage_kind == cms::ssl::UsageKind::Client) {
             expiration = now + CertDate::parseDuration(config.default_client_cert_validity);
             if (expiration > 0)
                 log_info_printf(pvacms, "Overriding requested expiration with default: %s\n", config.default_client_cert_validity.c_str());

@@ -72,6 +72,16 @@ constexpr uint16_t kAnyServer = kForCMS | kForServer;
 #define IS_USED_FOR_(USED, USAGE) (((USED) & (USAGE)) == USAGE)
 #define IS_FOR_A_SERVER_(USED) (((USED) & (cms::ssl::kAnyServer)) != 0x00)
 
+//! What a certificate is for, as one kind. A usage that is both client and server is an IOC.
+enum class UsageKind { Other, Client, Server, Ioc };
+
+inline UsageKind usageKind(const uint16_t usage) {
+    if (IS_USED_FOR_(usage, kForClientAndServer)) return UsageKind::Ioc;
+    if (IS_USED_FOR_(usage, kForServer)) return UsageKind::Server;
+    if (IS_USED_FOR_(usage, kForClient)) return UsageKind::Client;
+    return UsageKind::Other;
+}
+
 using SSLError = pvxs::ossl::SSLError;
 
 struct ShowX509 {

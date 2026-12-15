@@ -331,6 +331,9 @@ class ConfigCms final : public Config {
      */
     bool cert_auth_hold_last_known_status = false;
 
+    //! Whether a standard-authenticator request for this usage waits for an administrator.
+    bool requiresApproval(uint16_t usage) const;
+
     void applyCmsEnv(const std::map<std::string, std::string>& defs);
     static ConfigCms mockCms(int family=AF_INET);
     static ConfigCms forCms();

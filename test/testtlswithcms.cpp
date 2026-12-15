@@ -739,6 +739,25 @@ void testKeychainConfiguration()
     epicsEnvUnset("EPICS_ADMIN_TLS_KEYCHAIN");
 }
 
+// A usage is one kind, and only the approval setting for that kind applies to it.
+void testApprovalConfiguration()
+{
+    testShow() << __func__;
+
+    ConfigCms conf;
+    conf.cert_client_require_approval = conf.cert_server_require_approval = false;
+    conf.cert_ioc_require_approval = true;
+    testTrue(conf.requiresApproval(cms::ssl::kForClientAndServer)) << " an IOC waits while clients and servers do not";
+    testFalse(conf.requiresApproval(cms::ssl::kForClient)) << " a client does not wait";
+    testFalse(conf.requiresApproval(cms::ssl::kForServer)) << " a server does not wait";
+
+    conf.cert_client_require_approval = conf.cert_server_require_approval = true;
+    conf.cert_ioc_require_approval = false;
+    testFalse(conf.requiresApproval(cms::ssl::kForClientAndServer)) << " an IOC does not wait while clients and servers do";
+    testTrue(conf.requiresApproval(cms::ssl::kForClient)) << " a client waits";
+    testTrue(conf.requiresApproval(cms::ssl::kForServer)) << " a server waits";
+}
+
 // The configuration dump names each validity by the variable PVACMS reads it from.
 void testValidityConfiguration()
 {
@@ -771,11 +790,12 @@ void testValidityConfiguration()
  * @return test runner status (non-zero for errors)
  */
 MAIN(testtlswithcms) {
-    testPlan(197);
+    testPlan(203);
     testSetup();
     logger_config_env();
     testKeychainConfiguration();
     testValidityConfiguration();
+    testApprovalConfiguration();
     const auto tester = new Tester();
 
     tester->createCertStatuses();

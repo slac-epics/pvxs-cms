@@ -12,6 +12,7 @@
 
 #include "authregistry.h"
 #include "configcerts.h"
+#include "openssl.h"
 #include "utilpvt.h"
 
 DEFINE_LOGGER(cert_cfg, "cms.certs.cfg");
@@ -96,6 +97,16 @@ ConfigCms ConfigCms::forCms() {
     ret.disableStatusCheck();
     ret.disableStapling();
     return ret;
+}
+
+bool ConfigCms::requiresApproval(const uint16_t usage) const {
+    switch (ssl::usageKind(usage)) {
+        case ssl::UsageKind::Ioc: return cert_ioc_require_approval;
+        case ssl::UsageKind::Server: return cert_server_require_approval;
+        case ssl::UsageKind::Client: return cert_client_require_approval;
+        case ssl::UsageKind::Other: break;
+    }
+    return true;
 }
 
 void ConfigCms::applyCmsEnv(const std::map<std::string, std::string> &defs) {
