@@ -178,7 +178,7 @@ int readParameters(const int argc, char *argv[], const char *program_name, clien
                   << "                                             with --review-issued\n"
                   << "  (--yes)                                    Answer the final confirmation.  With --all this approves\n"
                   << "                                             or revokes without checking any request identifier\n"
-                  << "  (-d | --debug)                             Debug mode: Shorthand for $PVXS_LOG=\"pvxs.*=DEBUG\"\n"
+                  << "  (-d | --debug)                             Debug mode: Shorthand for $PVXS_LOG=\"pvxs.*=DEBUG,cms.*=DEBUG\"\n"
                   << "  (-v | --verbose)                           Verbose mode\n"
                   << std::endl
                   << "filter expression:\n"
@@ -236,6 +236,11 @@ int main(int argc, char *argv[]) {
                                            issuer_serial_string, cert_pv_prefix, list, format_name, cert_list_pv_prefix,
                                            where, pending, expiring, review_pending, review_issued, all, assume_yes);
         if (parse_result) exit(parse_result);
+
+        if (debug) {
+            logger_level_set("pvxs.*", Level::Debug);
+            logger_level_set("cms.*", Level::Debug);
+        }
 
         certs::CertListFormat list_format{certs::CertListFormat::Columns};
         if (!format_name.empty()) {
@@ -442,7 +447,6 @@ int main(int argc, char *argv[]) {
         }
 
         // Handle the flags after parsing
-        if (debug) logger_level_set("pvxs.*", Level::Debug);
         if (password_flag) {
             std::cerr << "Enter password: ";
 #if !defined(_WIN32) && !defined(_MSC_VER)
