@@ -3140,7 +3140,7 @@ using cms::cert::UNKNOWN;
         // Create the PVs
         SharedPV create_pv(SharedPV::buildReadonly());
         SharedPV list_pv(SharedPV::buildReadonly());
-        WildcardPV list_view_pv(WildcardPV::buildMailbox());
+        WildcardPV list_view_pv(WildcardPV::buildReadonly());
 
         // The three views a control room keeps open. Exact names, so they cannot
         // swallow the issuer-qualified one-shot call name,
