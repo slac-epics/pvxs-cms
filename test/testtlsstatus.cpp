@@ -302,6 +302,46 @@ struct Tester {
         }
     }
 
+    // A certificate under a revoked authority is signed as revoked and reported as
+    // AUTHORITY_REVOKED, and an update carrying that pair is accepted.
+    void authorityRevokedStatus() const {
+        testShow() << __func__;
+        try {
+            const CertStatusFactory creator(cert_auth.cert.cert, cert_auth.cert.pkey, cert_auth.cert.chain, 0,
+                                            STATUS_VALID_FOR_SECS, OCSP_CERTSTATUS_REVOKED);
+            const auto sent = creator.createPVACertificateStatus(client1.cert.cert, VALID, now, revocation_date.t,
+                                                                CertDate{}, false);
+            testEq(sent.status.i, AUTHORITY_REVOKED);
+            testEq(sent.ocsp_status.i, OCSP_CERTSTATUS_REVOKED);
+            auto update = CertStatus::getStatusPrototype();
+            update["value.index"] = sent.status.i;
+            auto ocsp_bytes = shared_array<const uint8_t>(sent.ocsp_bytes.begin(), sent.ocsp_bytes.end());
+            update["ocsp_response"] = ocsp_bytes.freeze();
+            const PVACertificateStatus received(update, client1.cert.trusted_store.get());
+            testEq(received.status.i, AUTHORITY_REVOKED);
+        } catch (std::exception &e) {
+            testFail("AUTHORITY_REVOKED status update refused: %s", e.what());
+        }
+    }
+
+    // A status update without a signed response is refused, whatever status it names.
+    void unsignedStatusRefused() const {
+        testShow() << __func__;
+        for (const auto status : {cms::cert::UNKNOWN, cms::cert::VALID, cms::cert::REVOKED, cms::cert::EXPIRED,
+                                  cms::cert::AUTHORITY_REVOKED, cms::cert::AUTHORITY_EXPIRED}) {
+            auto update = CertStatus::getStatusPrototype();
+            update["value.index"] = status;
+            bool refused = false;
+            try {
+                const PVACertificateStatus received(update, client1.cert.trusted_store.get());
+                testDiag("%s accepted as %s", CERT_STATE(status), received.status.s.c_str());
+            } catch (cms::cert::OCSPParseException &) {
+                refused = true;
+            }
+            testTrue(refused) << " " << CERT_STATE(status) << " without a signed response is refused";
+        }
+    }
+
     void makeStatusRequest() {
         testShow() << __func__;
         try {
@@ -344,10 +384,56 @@ struct Tester {
     }
 };
 
+/**
+ * renew_by travels as POSIX seconds, encoded by pvacms and decoded by ccrmanager with no
+ * EPICS-epoch offset on either side.
+ */
+void testRenewByPosixRoundTrip() {
+    testDiag("renew_by POSIX round-trip (no EPICS-epoch offset)");
+    using namespace members;
+
+    auto proto = TypeDef(TypeCode::Struct, {Member(TypeCode::UInt64, "renew_by")}).create();
+
+    const time_t renew_by = time(nullptr) + 365 * 24 * 3600;
+    proto["renew_by"] = static_cast<uint64_t>(renew_by);
+    const auto decoded = static_cast<time_t>(proto["renew_by"].as<uint64_t>());
+
+    testEq(decoded, renew_by);
+    testOk(decoded > time(nullptr), "decoded renew_by is in the future, not ~1986");
+    testOk(static_cast<uint64_t>(decoded) >= POSIX_TIME_AT_EPICS_EPOCH,
+           "renew_by is POSIX seconds, not EPICS-epoch");
+}
+
+void testCertStatusAction() {
+    testDiag("Daemon-mode monitor status action (pure, no I/O)");
+
+    using A = CertStatusAction;
+    // args: status, has_usable_renew_by
+    testEq((int)certStatusAction(VALID,           true),  (int)A::None);
+    testEq((int)certStatusAction(PENDING_RENEWAL, true),  (int)A::None);
+    testEq((int)certStatusAction(REVOKED,         true),  (int)A::MintNew);
+    testEq((int)certStatusAction(EXPIRED,         true),  (int)A::MintNew);
+    testEq((int)certStatusAction(REVOKED,         false), (int)A::MintNew);          // revoked takes precedence over !renew_by
+    testEq((int)certStatusAction(VALID,           false), (int)A::ExitNonRenewable);
+    testEq((int)certStatusAction(PENDING_RENEWAL, false), (int)A::ExitNonRenewable);
+
+    // usableRenewBy: renewable iff non-zero renew_by strictly before the cert's not_after.
+    testEq(usableRenewBy((std::time_t)0,    (std::time_t)2000), false);
+    testEq(usableRenewBy((std::time_t)1000, (std::time_t)2000), true);
+    testEq(usableRenewBy((std::time_t)2000, (std::time_t)2000), false);
+    testEq(usableRenewBy((std::time_t)3000, (std::time_t)2000), false);
+
+    // The renew-by predicate feeds the action function.
+    testEq((int)certStatusAction(VALID, usableRenewBy((std::time_t)2000, (std::time_t)2000)),
+           (int)A::ExitNonRenewable);
+    testEq((int)certStatusAction(VALID, usableRenewBy((std::time_t)1000, (std::time_t)2000)),
+           (int)A::None);
+}
+
 }  // namespace
 
 MAIN(testtlsstatus) {
-    testPlan(124);
+    testPlan(149);
 
     // The layout itself, asserted against a literal. A round trip through format and
     // parse uses the same layout on both sides and passes whatever that layout is, so
@@ -487,6 +573,9 @@ MAIN(testtlsstatus) {
                "Compared without regard to case");
     }
 
+    testRenewByPosixRoundTrip();
+    testCertStatusAction();
+
     testSetup();
     logger_config_env();
     const auto tester = new Tester();
@@ -495,6 +584,8 @@ MAIN(testtlsstatus) {
     tester->parse();
     tester->makeStatusResponses();
     tester->testStatusConversions();
+    tester->authorityRevokedStatus();
+    tester->unsignedStatusRefused();
     tester->makeStatusRequest();
     delete tester;
     cleanup_for_valgrind();

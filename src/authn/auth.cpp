@@ -162,7 +162,7 @@ struct RenewalManager {
     int exit_code{0};                        // result propagated out of runAuthNDaemon
 
     RenewalManager(CertData&& cert, const std::function<CertData()>&& fn)
-        : cert_data(std::move(cert)), renew_fn(std::move(fn)), config_pv(server::SharedPV::buildMailbox()) {
+        : cert_data(std::move(cert)), renew_fn(std::move(fn)), config_pv(server::SharedPV::buildReadonly()) {
         auto client_config = client::Config::fromEnv();
         client_config.tls_disabled = true;
         client = client_config.build();
@@ -221,8 +221,12 @@ struct RenewalManager {
      * healthy, renews when the CMS flags renewal_due.
      */
     void onStatusUpdate(client::Subscription& s, const std::string& pv_name) {
-        try {
-            while(auto update = s.pop()) {
+        // Drained, not read once: the subscription calls back again only after pop() has
+        // emptied the queue, so stopping at a connect event leaves every later update unseen.
+        for (;;) {
+            try {
+                const auto update = s.pop();
+                if (!update) return;
                 if (handleStatus(update, pv_name)) return; // daemon stopping or monitor restarted
 
                 auto renewal_due_value = update["renewal_due"];
@@ -241,15 +245,15 @@ struct RenewalManager {
                         log_err_printf(config, "Certificate renewal failed: %s. Will retry after next status update (or manual intervention).\n", e.what());
                     }
                 }
+            } catch (client::Connected& conn) {
+                log_debug_printf(config, "Connected to certificate status PV %s\n", pv_name.c_str());
+            } catch (client::Disconnect& disconn) {
+                // Benign: keep reusing the current cert and let the subscription reconnect.
+                std::cout << "Disconnected from certificate status PV " << pv_name
+                          << "; reusing current certificate until PVACMS returns" << std::endl;
+            } catch(std::exception& e) {
+                 log_err_printf(config, "Error in renewal subscription callback: %s\n", e.what());
             }
-        } catch (client::Connected& conn) {
-            log_debug_printf(config, "Connected to certificate status PV %s\n", pv_name.c_str());
-        } catch (client::Disconnect& disconn) {
-            // Benign: keep reusing the current cert and let the subscription reconnect.
-            std::cout << "Disconnected from certificate status PV " << pv_name
-                      << "; reusing current certificate until PVACMS returns" << std::endl;
-        } catch(std::exception& e) {
-             log_err_printf(config, "Error in renewal subscription callback: %s\n", e.what());
         }
     }
 
@@ -292,7 +296,8 @@ struct RenewalManager {
                 }
                 return true; // either restarted onto a new PV, or will retry next update
             case CertStatusAction::ExitNonRenewable:
-                log_err_printf(config, "%s: certificate is not renewable (no usable renew-by); stopping daemon\n", pv_name.c_str());
+                log_warn_printf(config, "%s: the certificate has no renew-by date before its expiry, so there is nothing to renew; stopping the daemon\n",
+                                pv_name.c_str());
                 stopDaemon(15);
                 return true;
             case CertStatusAction::None:

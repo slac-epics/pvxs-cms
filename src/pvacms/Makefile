@@ -28,13 +28,10 @@ PROD += pvacms
 pvacms_SRCS += pvacms.cpp
 pvacms_SRCS += configcms.cpp
 pvacms_SRCS += ocspstatusmonitor.cpp
-pvacms_SRCS += sqlitehardening.cpp
 pvacms_SRCS += certlist.cpp
-pvacms_SRCS += certsubjectunits.cpp
-pvacms_SRCS += clustertypes.cpp
-pvacms_SRCS += clustersync.cpp
-pvacms_SRCS += clusterctrl.cpp
-pvacms_SRCS += clusterdiscovery.cpp
+
+# Certificate storage provider selected by PVXS_CMS_STORAGE (from src/storage/)
+pvacms_SRCS += $(STORAGE_PROVIDER_SRCS)
 
 # Shared CMS/cert implementation sources (from src/common/ and certs/)
 pvacms_SRCS += certstatus.cpp
@@ -59,4 +56,4 @@ pvacms_SRCS += certstatusmanager.cpp
 ### Link dependencies
 
 pvacms_LIBS += pvxs pvxsIoc $(EPICS_BASE_IOC_LIBS)
-pvacms_SYS_LIBS += sqlite3
+pvacms_SYS_LIBS += $(STORAGE_PROVIDER_SYS_LIBS)

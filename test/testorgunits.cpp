@@ -28,11 +28,8 @@
 #include "certfactory.h"
 #include "certsubjectunits.h"
 #include "configauthn.h"
-// pvacms.h is not self-contained: it names sql_ptr, which ownedptr.h only defines once
-// sqlite3.h has been seen. pvacms.cpp happens to include both first; do the same here.
-#include <sqlite3.h>
 #include "ownedptr.h"
-#include "pvacms.h"
+#include "sqliteschema.h"
 #include "security.h"
 
 using namespace pvxs;

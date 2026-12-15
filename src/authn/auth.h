@@ -298,26 +298,6 @@ class Auth {
     virtual void updateDefs(client::Config::defs_t &defs) const {}
 
     /**
-     * @brief Registration of all supported auth methods.
-     *
-     * This static member is used to store all the supported authenticators.
-     * The registration performed by each authenticator adds an entry to this map.
-     * Registration is performed as follows:
-     *
-     * @code
-     * #define PVXS_XXX_AUTH_TYPE "xxx"
-     * struct AuthXxxRegistrar {
-     *     AuthXxxRegistrar() {
-     *         AuthRegistry::instance().registerAuth(PVXS_XXX_AUTH_TYPE, std::unique_ptr<Auth>(new AuthXxx()));
-     *     }
-     * } auth_n_xxx_registrar;
-     * @endcode
-     *
-     * This will add an entry to the map for AuthXxx.
-     */
-    static std::map<const std::string, std::shared_ptr<Auth>> auths;
-
-    /**
      * @brief Get the authenticator for the given type.
      *
      * This function returns a pointer to the authenticator for the given type.
@@ -781,8 +761,8 @@ CertData getCertificate(bool & /*retrieved_credentials*/,
     CertData cert_data;
 
     if (auto credentials = authenticator.getCredentials(config, IS_USED_FOR_(cert_usage, ::cms::ssl::kForClient))) {
-        // If daemon mode, then add base uri to credentials
-        if (daemon_mode) credentials->config_uri_base = config.getCertPvPrefix();
+        // In daemon mode, or when asked, add base uri to credentials
+        if (daemon_mode || config.add_config_uri) credentials->config_uri_base = config.getCertPvPrefix();
 
         // What the keychain held before the request was sent. Anything an authenticator has to
         // trust while reading the reply comes from here, and the anchors it already holds are
@@ -902,6 +882,7 @@ CertData getCertificate(bool & /*retrieved_credentials*/,
 
             // Read the certificate and private key back from the keychain file for info and verification
             cert_data = IdFileFactory::create(tls_keychain_file, tls_keychain_pwd)->getCertDataFromFile();
+            cert_data.renew_by = renew_by;
 
             // Verify the delivered certificate authority matches the issuer we committed to trust.
             // On mismatch, remove the just-written keychain so a substituted authority is never
@@ -947,6 +928,12 @@ CertData getCertificate(bool & /*retrieved_credentials*/,
                 cms::cert::printAnchorListing(cert_data, std::cout);
 
             log_info_printf(auth, "--------------------------------------%s", "\n");
+        } else if (held_before_request.cert) {
+            // Renewed in place: the certificate already held stays in use until the new renew-by date
+            cert_data = IdFileFactory::create(tls_keychain_file, tls_keychain_pwd)->getCertDataFromFile();
+            cert_data.renew_by = renew_by;
+            std::cout << "Certificate renewed     : " << tls_keychain_file << std::endl;
+            if (renew_by) log_info_printf(auth, "RENEWAL BY: %s\n", CertDate(renew_by).s.c_str());
         }
     }
     return cert_data;

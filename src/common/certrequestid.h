@@ -43,45 +43,6 @@ namespace cert {
  * make them compare it.
  */
 
-/*
- * The table the identifier is recorded in, and the statements that use it.
- *
- * Its own table, not another column on the certificate table: an identifier is not a property
- * of a certificate, it is a record of one request for one, and only a request awaiting approval
- * has one. Keyed on the serial number, which is how the rest of the schema names a certificate.
- *
- * The create statement runs on every start, so a database made by an earlier version gains
- * this table.
- */
-#define SQL_CREATE_REQUEST_ID_TABLE               \
-    "CREATE TABLE IF NOT EXISTS cert_request_ids(" \
-    "     serial INTEGER PRIMARY KEY,"            \
-    "     request_id TEXT NOT NULL,"              \
-    "     pub_key_digest TEXT NOT NULL,"          \
-    "     created INTEGER NOT NULL"               \
-    "); "                                         \
-    "CREATE INDEX IF NOT EXISTS idx_cert_request_ids_request_id " \
-    "     ON cert_request_ids(request_id);"
-
-#define SQL_CREATE_REQUEST_ID         \
-    "INSERT INTO cert_request_ids ( " \
-    "     serial,"                    \
-    "     request_id,"                \
-    "     pub_key_digest,"            \
-    "     created"                     \
-    ") "                               \
-    "VALUES ( "                        \
-    "     :serial,"                    \
-    "     :request_id,"                \
-    "     :pub_key_digest,"            \
-    "     :created"                    \
-    ");"
-
-#define SQL_REQUEST_ID_BY_SERIAL      \
-    "SELECT request_id, pub_key_digest "  \
-    "FROM cert_request_ids "          \
-    "WHERE serial = :serial;"
-
 /** First line of the encrypted payload. Checked exactly. */
 constexpr const char *kRequestIdPayloadVersion = "SPVA-REQUEST-ID-1";
 

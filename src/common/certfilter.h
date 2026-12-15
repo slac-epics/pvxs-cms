@@ -50,6 +50,28 @@ enum class FilterField {
     Type,      //!< what the certificate is for
 };
 
+inline bool isComparisonField(const FilterField field) {
+    switch (field) {
+        case FilterField::IssuedBefore: case FilterField::IssuedAfter:
+        case FilterField::ExpiresBefore: case FilterField::ExpiresAfter:
+        case FilterField::RenewBefore: case FilterField::RenewAfter:
+        case FilterField::ChangedBefore: case FilterField::ChangedAfter:
+            return true;
+        default:
+            return false;
+    }
+}
+
+inline bool comparisonLooksForward(const FilterField field) {
+    switch (field) {
+        case FilterField::IssuedBefore: case FilterField::ExpiresBefore:
+        case FilterField::RenewBefore: case FilterField::ChangedBefore:
+            return true;
+        default:
+            return false;
+    }
+}
+
 /** How one value in a test is to be matched. */
 enum class FilterValueKind {
     Text,       //!< plain text, `*` matching any run of characters
@@ -92,7 +114,7 @@ struct FilterRow {
     std::string country;
     //! What the certificate is for, as the listing renders it: CLIENT, SERVER, IOC,
     //! CERT_AUTH, or UNKNOWN for one issued before the usage was recorded. Derived from the
-    //! stored key usage rather than held in a column, so it is matched here and never in SQL.
+    //! stored key usage rather than held in a column, so it is matched here.
     std::string type;
     int status{0};
     time_t not_before{0};
@@ -113,18 +135,8 @@ class CertFilter {
      */
     static CertFilter parse(const std::string &expression, time_t now);
 
-    /**
-     * @brief The condition to put in the query, and the values to bind to it.
-     *
-     * A superset: every test that is not a column, or is a regular expression, is replaced by
-     * the constant true. That is only safe because the expression is first put into negation
-     * normal form, where no negation sits above a test, so widening a test can only widen the
-     * result. The condition is an optimisation; matches() is the correctness.
-     *
-     * Values are always bound, never pasted into the text.
-     */
-    const std::string &whereClause() const { return where_clause_; }
-    const std::vector<FilterValue> &bindings() const { return bindings_; }
+    /** Exposes the parsed expression with negations applied only to individual tests. */
+    const FilterNode *expression() const { return root_.get(); }
 
     /** Whether a row satisfies the whole expression as written. */
     bool matches(const FilterRow &row) const;
@@ -143,8 +155,6 @@ class CertFilter {
   private:
     std::string text_;
     std::unique_ptr<FilterNode> root_;
-    std::string where_clause_;
-    std::vector<FilterValue> bindings_;
 };
 
 /** Longest expression accepted. The call is reachable by any client. */

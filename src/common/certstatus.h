@@ -562,6 +562,8 @@ struct DbCert {
     time_t not_after{0};
     // renew by
     time_t renew_by{0};
+    // flagged for renewal
+    bool renewal_due{false};
     // status
     certstatus_t status;
     // The certificate's issuer ID (first 8 hex digits of the hex SKID)
@@ -1132,7 +1134,7 @@ struct PVACertificateStatus final : OCSPStatus {
     explicit PVACertificateStatus(const Value& status_value, X509_STORE* trusted_store_ptr)
         : PVACertificateStatus(status_value["value.index"].as<certstatus_t>(), status_value["ocsp_response"].as<shared_array<const uint8_t>>(),
                                trusted_store_ptr) {
-        if (ocsp_bytes.empty()) return;
+        if (ocsp_bytes.empty()) throw OCSPParseException("Certificate status update has no signed OCSP response");
         log_debug_printf(status_setup, "Value Status: %s\n", (SB() << status_value).str().c_str());
         log_debug_printf(status_setup, "Status Date: %s\n", this->status_date.s.c_str());
         log_debug_printf(status_setup, "Status Validity: %s\n", this->status_valid_until_date.s.c_str());
@@ -1168,7 +1170,8 @@ struct PVACertificateStatus final : OCSPStatus {
      */
     bool selfConsistent() const {
         return (ocsp_status == OCSP_CERTSTATUS_UNKNOWN && !(status == VALID || status == REVOKED)) ||
-               (ocsp_status == OCSP_CERTSTATUS_REVOKED && status == REVOKED) || (ocsp_status == OCSP_CERTSTATUS_GOOD && status == VALID);
+               (ocsp_status == OCSP_CERTSTATUS_REVOKED && (status == REVOKED || status == AUTHORITY_REVOKED)) ||
+               (ocsp_status == OCSP_CERTSTATUS_GOOD && status == VALID);
     }
 };
 

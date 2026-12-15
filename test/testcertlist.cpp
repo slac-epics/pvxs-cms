@@ -24,9 +24,11 @@
 #include "certlist.h"
 #include "certlistprint.h"
 #include "certstatus.h"
+#include "sqlitestoragefixture.h"
 
 using namespace pvxs;
 using namespace cms::cert;
+using cms::test::queryCertList;
 
 namespace {
 

@@ -11,10 +11,9 @@
 #include <string>
 #include <vector>
 
-#include <sqlite3.h>
-
 #include <pvxs/data.h>
 
+#include "certstorage.h"
 #include "certfilter.h"
 #include "certlistcols.h"
 #include "certstatus.h"
@@ -23,83 +22,13 @@ namespace cms {
 namespace cert {
 
 /**
- * The columns every certificate listing reads, and the order every listing returns.
- *
- * The request identifier is joined in rather than selected from certs: it lives in its own
- * table and is absent for any certificate created before it existed, so the outer join
- * leaves it null and the handler renders that as an empty string.
- *
- * Ordered by created_date descending, ties broken on the serial so the order is total. The
- * order has to be stable under an update, because a monitored table that re-sorts itself
- * moves the row the operator was about to click. created_date is the only column that
- * qualifies: it is written once. The serial is random, and not_before is the start of
- * validity, which for a future start date is later than the moment of creation.
- */
-#define SQL_LIST_CERTS_COLUMNS        \
-    "SELECT c.serial "                \
-    "     , c.CN "                    \
-    "     , c.O "                     \
-    "     , c.OU "                    \
-    "     , c.C "                     \
-    "     , c.status "                \
-    "     , c.status_date "           \
-    "     , c.not_before "            \
-    "     , c.not_after "             \
-    "     , c.renew_by "              \
-    "     , c.created_date "          \
-    "     , c.key_usage "             \
-    "     , c.extended_key_usage "    \
-    "     , IFNULL(r.request_id, '') AS request_id " \
-    "FROM certs c "                   \
-    "LEFT JOIN cert_request_ids r ON r.serial = c.serial "
-
-#define SQL_LIST_CERTS_ORDER          \
-    "ORDER BY c.created_date DESC, c.serial ASC"
-
-// A certificate's organizational units are read with their own statement, one indexed lookup per
-// listed row (SQL_GET_SUBJECT_UNITS in certsubjectunits.h). A unit value may legally contain
-// any separator, so the values are kept apart.
-
-/** Every certificate. */
-#define SQL_LIST_CERTS_ALL            \
-    SQL_LIST_CERTS_COLUMNS            \
-    SQL_LIST_CERTS_ORDER
-
-/** Certificates awaiting an administrator's decision. */
-#define SQL_LIST_CERTS_PENDING_APPROVAL \
-    SQL_LIST_CERTS_COLUMNS              \
-    "WHERE c.status = :pending_approval " \
-    SQL_LIST_CERTS_ORDER
-
-/** Certificates whose expiry falls inside the server's expiry window. */
-#define SQL_LIST_CERTS_EXPIRING       \
-    SQL_LIST_CERTS_COLUMNS            \
-    "WHERE c.not_after >= :now AND c.not_after <= :window_end " \
-    SQL_LIST_CERTS_ORDER
-
-/**
- * What this manager records about one certificate, asked for by serial.
- *
- * Read for the trust anchor alone, outside the listing query, because the view and the filter
- * both narrow what that query returns.
- */
-#define SQL_GET_CERT_STATUS         \
-    "SELECT c.status, c.status_date, c.renew_by " \
-    "FROM certs c WHERE c.serial = :serial"
-
-
-/**
  * @brief Which certificates a listing covers.
  *
  * The three monitored views take no parameter - a display tool can parse only a field
  * clause out of a process variable name, so it has no way to send one - which is why each
  * view is its own fixed name rather than one name with an argument.
  */
-enum class CertListView {
-    All,              //!< Every certificate. Readable by everyone.
-    PendingApproval,  //!< Awaiting an administrator's decision. Administrators only.
-    Expiring,         //!< Expiring inside the server's window. Readable by everyone.
-};
+using CertListView = storage::ListView;
 
 /**
  * @brief One certificate, with every column already rendered as the string it is served as.
@@ -117,7 +46,7 @@ enum class CertListView {
  *
  * A manager that signs with its own self-signed root is the other case. There the same
  * certificate is also a row of the certificates table, and the listing reads its certificate status back
- * out of the table (`SQL_GET_CERT_STATUS`) so that the two rows agree.
+ * from storage so that the two rows agree.
  *
  * It is listed because of when it expires. Every certificate beneath it stops working the day
  * it does, and an authority that appears in no listing is one nobody is watching the calendar
@@ -169,16 +98,15 @@ std::string renderCertType(const std::string &key_usage, const std::string &exte
 /**
  * @brief Read the certificates a view covers, in the order the view serves them.
  *
- * @param certs_db      open certificate database
+ * @param certs_db      certificate storage
  * @param view          which certificates to read
  * @param issuer_id     the serving issuer, used to build the certificate identifier column
  * @param with_request_id  fill the request identifier column; left empty for everyone else
  * @param expiry_window_secs  how far ahead Expiring looks, ignored by the other views
- * @param filter         narrows the result; the condition it gives is only an optimisation, so
- *                       every row that comes back is still checked against the whole expression
+ * @param filter         narrows the result; every candidate is checked against the whole expression
  * @return the rows, already rendered, in the order the view serves them
  */
-std::vector<CertListRow> queryCertList(sqlite3 *certs_db, CertListView view, const std::string &issuer_id,
+std::vector<CertListRow> queryCertList(storage::CertificateStorage *certs_db, CertListView view, const std::string &issuer_id,
                                        bool with_request_id, time_t expiry_window_secs,
                                        const CertFilter *filter = nullptr,
                                        const RootAuthority *root = nullptr);

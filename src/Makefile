@@ -23,6 +23,11 @@ include $(TOP)/configure/CONFIG
 #     -> Makefile fragment (inherits vars/flags from TOP/src/Makefile)
 #     -> defines PROD += pvacms and pvacms_* settings
 #
+#   TOP/src/storage/Makefile
+#     -> Makefile fragment (inherits vars/flags from TOP/src/Makefile)
+#     -> includes TOP/src/storage/<provider>/Makefile, named by PVXS_CMS_STORAGE,
+#        which lists the storage provider sources and system libraries for pvacms
+#
 #   TOP/src/authn/Makefile
 #     -> Makefile fragment (inherits vars/flags from TOP/src/Makefile)
 #     -> aggregates tool fragments under TOP/src/authn/<authenticator>/Makefile
@@ -50,6 +55,7 @@ AUTHN_STD_DIR  = $(AUTHN_DIR)/std
 CLI11_BUNDLE   = $(TOP)/bundle/CLI11
 
 PVACMS_DIR     = $(TOP)/src/pvacms
+STORAGE_DIR    = $(TOP)/src/storage
 TOOLS_DIR      = $(TOP)/src/tools
 
 # Backwards-compat for existing authn Makefile fragments
@@ -60,6 +66,7 @@ USR_CPPFLAGS += -I$(AUTHN_DIR)
 USR_CPPFLAGS += -I$(AUTHN_STD_DIR)
 USR_CPPFLAGS += -I$(CLI11_BUNDLE)/include
 USR_CPPFLAGS += -I$(PVACMS_DIR)
+USR_CPPFLAGS += -I$(STORAGE_DIR)
 
 # Generate a VCS revision header (pvxscmsVCS.h) from git describe, mirroring pvxs.
 # Written to $(COMMON_DIR) (../O.Common), which is on the default include path.
@@ -69,8 +76,9 @@ GENVERSIONMACRO = PVXS_CMS_VCS_VERSION
 # Source search path for pvacms and its shared sources
 SRC_DIRS += $(CMS_COMMON_DIR)
 SRC_DIRS += $(AUTHN_DIR)
+SRC_DIRS += $(STORAGE_DIR)
 
-# PVXS_ENABLE_PVACMS: gate CMS-server build + sqlite3 dependency.
+# PVXS_ENABLE_PVACMS: gate CMS-server build + storage provider dependency.
 # Default YES; set to NO in EXTRA or CONFIG_SITE.local to disable.
 # Default to NO for cross-compilation (sqlite/krb/ldap often unavailable)
 ifeq ($(BUILD_CLASS),CROSS)
@@ -102,6 +110,9 @@ endif
 
 # Include pvacms + authenticator targets only when CMS is enabled
 ifeq ($(PVXS_ENABLE_PVACMS),YES)
+# Certificate storage provider (Makefile fragment)
+include $(STORAGE_DIR)/Makefile
+
 include $(PVACMS_DIR)/Makefile
 
 # Authenticators (Makefile fragment)

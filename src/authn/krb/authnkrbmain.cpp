@@ -31,12 +31,11 @@ namespace auth {
  * @param daemon_mode the daemon mode flag to set daemon mode
  * @param show_version the show version flag to show version and exit
  * @param help the help flag to show this help message and exit
- * @param add_config_uri the add config uri flag to add a config uri to the generated certificate
  * @param usage the certificate usage client, server, or ioc
  * @param cert_validity_mins the requested certificate validity in minutes
  * @param cert_pv_prefix the certificate status PV prefix
  */
-void defineOptions(CLI::App &app, ConfigKrb &config, bool &verbose, bool &debug, bool &daemon_mode, bool &force, bool &show_version, bool &help, bool &add_config_uri,
+void defineOptions(CLI::App &app, ConfigKrb &config, bool &verbose, bool &debug, bool &daemon_mode, bool &force, bool &show_version, bool &help,
                    std::string &usage, std::string &cert_validity_mins, std::string &cert_pv_prefix, std::string &issuer_option) {
     app.set_help_flag("", "");  // deactivate built-in help
 
@@ -48,7 +47,7 @@ void defineOptions(CLI::App &app, ConfigKrb &config, bool &verbose, bool &debug,
     app.add_flag("-s,--no-status", config.no_status, "Request that status checking not be required for this certificate. PVACMS may ignore this request if it is configured to require all certificates to have status checking");
 
     app.add_flag("-D,--daemon", daemon_mode, "Daemon mode");
-    app.add_flag("--add-config-uri", add_config_uri, "Add a config uri to the generated certificate");
+    app.add_flag("--add-config-uri", config.add_config_uri, "Add a config uri to the generated certificate");
     app.add_option("--cert-pv-prefix", cert_pv_prefix, "Specifies the pv prefix to use to contact PVACMS.  Default `CERT`");
     // Read the same way as EPICS_PVA_AUTH_ISSUER, so all the forms a certificate prints its
     // authority in are accepted, and a value that is not one is refused here with the value in
@@ -59,7 +58,7 @@ void defineOptions(CLI::App &app, ConfigKrb &config, bool &verbose, bool &debug,
         ->transform([](std::string value) { return certs::readIssuerId(value); });
 
     app.add_option("-u,--cert-usage", usage, "Certificate usage.  `server`, `client`, `ioc`");
-    app.add_option("-t,--time", cert_validity_mins, "Duration of the certificate in minutes.  Default kerberos ticket lifetime");
+    app.add_option("-t,--time", cert_validity_mins, "Duration of the certificate in minutes.  Default set by PVACMS for the usage");
 
     app.add_option("--krb-validator", config.krb_validator, "Specify kerberos validator name.  Default `pvacms`");
     app.add_option("--krb-realm", config.krb_realm, "Specify the kerberos realm.  If not specified we'll take it from the ticket");
@@ -76,7 +75,7 @@ void showHelp(const char *const program_name) {
     std::cout << "authnkrb - Secure PVAccess Kerberos Authenticator\n"
               << std::endl
               << "Generates client, server, or ioc certificates based on the kerberos Authenticator. \n"
-              << "Uses current kerberos ticket to create certificates with the same validity as the ticket.\n"
+              << "Uses the current kerberos ticket. The certificate must be renewed before the ticket expires.\n"
               << std::endl
               << "usage:\n"
               << "  " << program_name << " [options]                         Create certificate\n"
@@ -88,6 +87,7 @@ void showHelp(const char *const program_name) {
               << "        --krb-validator <service-name>       Specify kerberos validator name.  Default `pvacms`\n"
               << "        --krb-realm <krb-realm>              Specify the kerberos realm.  If not specified we'll take it from the ticket\n"
               << "  (-t | --time) <minutes>                    Duration of the certificate in minutes.  e.g. 30 or 1d or 1y3M2d4m\n"
+              << "                                             Default set by PVACMS for the usage\n"
               << "  (-D | --daemon)                            Start a daemon that re-requests a certificate on expiration`\n"
               << "        --cert-pv-prefix <cert_pv_prefix>    Specifies the pv prefix to use to contact PVACMS.  Default `CERT`\n"
               << "        --add-config-uri                     Add a config uri to the generated certificate\n"
@@ -112,12 +112,12 @@ void showHelp(const char *const program_name) {
  */
 int readParameters(const int argc, char *argv[], ConfigKrb &config, bool &verbose, bool &debug, uint16_t &cert_usage, bool &daemon_mode, bool &force) {
     const auto program_name = argv[0];
-    bool show_version{false}, help{false}, add_config_uri{false};
+    bool show_version{false}, help{false};
     std::string usage{"client"}, cert_validity_mins, cert_pv_prefix, issuer_option;
 
     CLI::App app{"authnkrb - Secure PVAccess Kerberos Authenticator"};
 
-    defineOptions(app, config, verbose, debug, daemon_mode, force, show_version, help, add_config_uri, usage, cert_validity_mins, cert_pv_prefix, issuer_option);
+    defineOptions(app, config, verbose, debug, daemon_mode, force, show_version, help, usage, cert_validity_mins, cert_pv_prefix, issuer_option);
 
     CLI11_PARSE(app, argc, argv);
 

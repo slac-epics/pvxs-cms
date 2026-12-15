@@ -6,13 +6,13 @@
 
 #include "configcms.h"
 
-#include <envDefs.h>
 #include <osiFileName.h>
 
 #include <pvxs/log.h>
 
 #include "authregistry.h"
 #include "configcerts.h"
+#include "openssl.h"
 #include "utilpvt.h"
 
 DEFINE_LOGGER(cert_cfg, "cms.certs.cfg");
@@ -97,6 +97,16 @@ ConfigCms ConfigCms::forCms() {
     ret.disableStatusCheck();
     ret.disableStapling();
     return ret;
+}
+
+bool ConfigCms::requiresApproval(const uint16_t usage) const {
+    switch (ssl::usageKind(usage)) {
+        case ssl::UsageKind::Ioc: return cert_ioc_require_approval;
+        case ssl::UsageKind::Server: return cert_server_require_approval;
+        case ssl::UsageKind::Client: return cert_client_require_approval;
+        case ssl::UsageKind::Other: break;
+    }
+    return true;
 }
 
 void ConfigCms::applyCmsEnv(const std::map<std::string, std::string> &defs) {
@@ -250,28 +260,6 @@ void ConfigCms::applyCmsEnv(const std::map<std::string, std::string> &defs) {
         cert_status_subscription = static_cast<CertStatusSubscription>(parseTo<int8_t>(pickone.val));
     }
 
-    // EPICS_PVACMS_CLUSTER_PV_PREFIX
-    if (pickone({"EPICS_PVACMS_CLUSTER_PV_PREFIX"})) {
-        cluster_pv_prefix = pickone.val;
-    }
-
-    // EPICS_PVACMS_CLUSTER_DISCOVERY_TIMEOUT
-    if (pickone({"EPICS_PVACMS_CLUSTER_DISCOVERY_TIMEOUT"})) {
-        try {
-            cluster_discovery_timeout_secs = static_cast<uint32_t>(parseTo<uint64_t>(pickone.val));
-        } catch (std::exception &e) {
-            log_err_printf(cert_cfg, "%s invalid timeout: %s\n", pickone.name.c_str(), e.what());
-        }
-    }
-
-    if (pickone({"EPICS_PVACMS_CLUSTER_BIDI_TIMEOUT"})) {
-        try {
-            cluster_bidi_timeout_secs = static_cast<uint32_t>(parseTo<uint64_t>(pickone.val));
-        } catch (std::exception &e) {
-            log_err_printf(cert_cfg, "%s invalid timeout: %s\n", pickone.name.c_str(), e.what());
-        }
-    }
-
     // EPICS_PVACMS_AUTHORITY_HOLD_LAST_KNOWN
     if (pickone({"EPICS_PVACMS_AUTHORITY_HOLD_LAST_KNOWN"})) {
         cert_auth_hold_last_known_status = parseTo<bool>(pickone.val);
@@ -337,15 +325,12 @@ void ConfigCms::updateDefs(defs_t &defs) const {
     if (default_client_cert_validity == default_server_cert_validity && default_server_cert_validity == default_ioc_cert_validity) {
         defs["EPICS_PVACMS_CERT_VALIDITY"] = default_client_cert_validity;
     } else {
-        defs["EPICS_PVACMS_CLIENT_CERT_VALIDITY"] = default_client_cert_validity ;
-        defs["EPICS_PVACMS_SERVER_CERT_VALIDITY"] = default_server_cert_validity;
-        defs["EPICS_PVACMS_IOC_CERT_VALIDITY"] = default_ioc_cert_validity;
+        defs["EPICS_PVACMS_CERT_VALIDITY_CLIENT"] = default_client_cert_validity;
+        defs["EPICS_PVACMS_CERT_VALIDITY_SERVER"] = default_server_cert_validity;
+        defs["EPICS_PVACMS_CERT_VALIDITY_IOC"] = default_ioc_cert_validity;
     }
     defs["EPICS_PVACMS_CERT_AUTH_VALIDITY"] = cert_auth_validity;
     defs["EPICS_PVACMS_CERTS_REQUIRE_SUBSCRIPTION"] = (cert_status_subscription == DEFAULT) ? "DEFAULT" : (cert_status_subscription == YES) ? "YES" : "NO";
-    defs["EPICS_PVACMS_CLUSTER_PV_PREFIX"] = cluster_pv_prefix;
-    defs["EPICS_PVACMS_CLUSTER_DISCOVERY_TIMEOUT"] = std::to_string(cluster_discovery_timeout_secs);
-    defs["EPICS_PVACMS_CLUSTER_BIDI_TIMEOUT"] = std::to_string(cluster_bidi_timeout_secs);
     defs["EPICS_PVACMS_CERT_LIST_EXPIRY_WINDOW"] = std::to_string(cert_list_expiry_window_secs);
     defs["EPICS_PVACMS_AUTHORITY_HOLD_LAST_KNOWN"] = cert_auth_hold_last_known_status ? "YES" : "NO";
     defs["EPICS_PVACMS_CERT_LIST_MIN_POST_INTERVAL"] = std::to_string(cert_list_min_post_interval_secs);
