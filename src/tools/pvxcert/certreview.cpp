@@ -153,7 +153,7 @@ std::string projectedApprovedStatus(const std::string &issued, const std::string
 }
 
 bool isRevocable(const std::string &status) {
-    return status == "VALID" || status == "PENDING" || status == "PENDING_APPROVAL";
+    return status == "VALID" || status == "PENDING" || status == "PENDING_APPROVAL" || status == "PENDING_RENEWAL";
 }
 
 int runReview(std::vector<ReviewRow> &rows, const ReviewOptions &options, const ReviewCallbacks &callbacks, std::istream &in,
