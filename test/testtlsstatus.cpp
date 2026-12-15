@@ -324,6 +324,24 @@ struct Tester {
         }
     }
 
+    // A status update without a signed response is refused, whatever status it names.
+    void unsignedStatusRefused() const {
+        testShow() << __func__;
+        for (const auto status : {cms::cert::UNKNOWN, cms::cert::VALID, cms::cert::REVOKED, cms::cert::EXPIRED,
+                                  cms::cert::AUTHORITY_REVOKED, cms::cert::AUTHORITY_EXPIRED}) {
+            auto update = CertStatus::getStatusPrototype();
+            update["value.index"] = status;
+            bool refused = false;
+            try {
+                const PVACertificateStatus received(update, client1.cert.trusted_store.get());
+                testDiag("%s accepted as %s", CERT_STATE(status), received.status.s.c_str());
+            } catch (cms::cert::OCSPParseException &) {
+                refused = true;
+            }
+            testTrue(refused) << " " << CERT_STATE(status) << " without a signed response is refused";
+        }
+    }
+
     void makeStatusRequest() {
         testShow() << __func__;
         try {
@@ -415,7 +433,7 @@ void testCertStatusAction() {
 }  // namespace
 
 MAIN(testtlsstatus) {
-    testPlan(143);
+    testPlan(149);
 
     // The layout itself, asserted against a literal. A round trip through format and
     // parse uses the same layout on both sides and passes whatever that layout is, so
@@ -567,6 +585,7 @@ MAIN(testtlsstatus) {
     tester->makeStatusResponses();
     tester->testStatusConversions();
     tester->authorityRevokedStatus();
+    tester->unsignedStatusRefused();
     tester->makeStatusRequest();
     delete tester;
     cleanup_for_valgrind();
