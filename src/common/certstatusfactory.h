@@ -53,7 +53,7 @@ using cms::detail::ossl_ptr;
  * change.
  *
  * @code
- *      static auto cert_status_creator(CertStatusFactory(config, cert_auth_cert, cert_auth_pkey, cert_auth_cert_chain));
+ *      static auto cert_status_creator(CertStatusFactory(cert_auth_cert, cert_auth_pkey, cert_auth_cert_chain));
  *      auto cert_status = cert_status_creator.createPVACertificateStatus(
  *          serial, new_state, CertDate(timeNow()),
  *          CertDate(timeNow()), CertDate(db_renew_by), false);

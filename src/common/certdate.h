@@ -131,7 +131,7 @@ struct CertDate {
     /**
      * @brief To format a string representation of the given time_t
      * @param time the time_t to format
-     * @return the string representation in local time
+     * @return the string representation in Coordinated Universal Time
      */
     static std::string toString(const std::time_t& time) {
         char buffer[100];
@@ -264,10 +264,6 @@ struct CertDate {
      *
      * A plain number without a unit (e.g., "5") is interpreted as minutes by default.
      *
-     * If the duration string is empty, returns -1.
-     *
-     * If the duration string is invalid, returns -1.
-     *
      * Example: "1y 6M 30d 12h 30m 45s"
      *
      * Note: Running the same duration string at different times will return different results.
@@ -275,7 +271,7 @@ struct CertDate {
      *       For example, if the date is 28th February 2020, then adding '1M' duration will end up at 28th March 2020.
      *       But as there is a leap year, this will be 29 days away, which is a duration of 29 * 24 * 60 = 41,760 minutes.
      *       If the date was 28th February 2021, then adding '1M' will end up at 28th March 2021.
-     *       But as there is no leap year, this will be 28 days away, which is a duration of 28 * 24 * 60 = 43,200 minutes.
+     *       But as there is no leap year, this will be 28 days away, which is a duration of 28 * 24 * 60 = 40,320 minutes.
      *       So the duration of '1M' is different depending on the time the function is called.
      *
      *       This is the desired effect because when we want to calculate the validity of a certificate, we want to say,
@@ -283,8 +279,8 @@ struct CertDate {
      *       irrespective of leap year or other factors.
      *
      * @param duration_str Duration string to parse
-     * @return Duration in minutes
-     * @throws CertTimeParseException if the duration string is invalid
+     * @return Duration in seconds
+     * @throws CertTimeParseException if the duration string is empty or invalid
      */
     static int64_t parseDuration(const std::string &duration_str) {
         const auto now = timeNow();
@@ -410,7 +406,8 @@ struct CertDate {
      * @see parseDuration
      *
      * @param duration_str Duration string to parse
-     * @return Duration in minutes, or `-1` if parsing failed
+     * @return Duration in minutes
+     * @throws CertTimeParseException if the duration string is empty or invalid
      */
     static int64_t parseDurationMins(const std::string& duration_str) {
         return parseDuration(duration_str) / 60;
