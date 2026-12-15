@@ -149,15 +149,22 @@ Value buildBenchType(const uint32_t array_size) {
 class BenchmarkSource final : public server::Source {
 public:
     /**
-     * @brief Construct a BenchmarkSource for a given PV name and array size.
-     * @param pvname      PV name to serve (e.g. "PVXPERF:BENCH").
-     * @param array_size  Number of doubles in the response array.
+     * @brief Construct a BenchmarkSource for a given PV name and the array sizes it serves.
+     * @param pvname  PV name to serve (e.g. "PVXPERF:BENCH").
+     * @param sizes   Array sizes in doubles; the first is served until setArraySize() picks another.
      */
-    BenchmarkSource(std::string  pvname, const uint32_t array_size)
+    BenchmarkSource(std::string  pvname, const std::vector<size_t>& sizes)
         : pvname_(std::move(pvname))
-        , prototype_(buildBenchType(array_size))
+        , prototype_(buildBenchType(0))
         , counter_(0)
-    {}
+        , array_size_(sizes.empty() ? 0u : sizes.front())
+    {
+        for (const auto size : sizes)
+            payloads_[size] = shared_array<double>(size, 1.0).freeze().castTo<const void>();
+    }
+
+    /** @brief Serve arrays of this many doubles; must be one of the sizes given at construction. */
+    void setArraySize(const size_t array_size) { array_size_.store(array_size, std::memory_order_relaxed); }
 
     void onSearch(Search& op) override {
         for (auto& name : op) {
@@ -174,7 +181,9 @@ public:
         chan->onOp([self](std::unique_ptr<server::ConnectOp>&& op) {
             op->onGet([self](std::unique_ptr<server::ExecOp>&& eop) {
                 auto response = self->prototype_.cloneEmpty();
-                response["value"] = self->prototype_["value"];
+                const auto payload = self->payloads_.find(self->array_size_.load(std::memory_order_relaxed));
+                if (payload != self->payloads_.end())
+                    response["value"] = payload->second;
                 response["benchCounter"] = self->counter_.fetch_add(1, std::memory_order_relaxed);
                 response["benchTimestampNs"] = static_cast<int64_t>(
                     std::chrono::steady_clock::now().time_since_epoch().count());
@@ -194,6 +203,8 @@ private:
     const std::string pvname_;
     const Value prototype_;
     std::atomic<uint64_t> counter_;
+    std::atomic<size_t> array_size_;
+    std::map<size_t, shared_array<const void>> payloads_;
 };
 
 /** @brief Protocol modes supported by pvxperf benchmarks. */
@@ -461,14 +472,38 @@ bool waitForPvacms(const double timeout_sec = 30.0,
 }
 
 /**
+ * @brief Copy a file, replacing whatever is at the destination.
+ * @param from  Path of the file to copy.
+ * @param to    Path to copy it to.
+ * @return true if the file was copied.
+ */
+bool copyFile(const std::string& from, const std::string& to) {
+    std::ifstream in(from, std::ios::binary);
+    if (!in)
+        return false;
+    std::ofstream out(to, std::ios::binary | std::ios::trunc);
+    out << in.rdbuf();
+    return static_cast<bool>(out);
+}
+
+/**
  * @brief Fork and exec authnstd to provision a TLS keychain from PVACMS.
- * @param name          Common name for the certificate (e.g. "pvxperf-server").
- * @param usage         Certificate usage role: "server" or "client".
- * @param keychain_path Destination path for the provisioned .p12 keychain file.
- * @return true if authnstd exited with status 0; false on fork failure or non-zero exit.
+ *
+ * The keychain starts as a copy of the trust anchor file, so authnstd needs no issuer named.
+ *
+ * @param name              Common name for the certificate (e.g. "pvxperf-server").
+ * @param usage             Certificate usage role: "server" or "client".
+ * @param keychain_path     Destination path for the provisioned .p12 keychain file.
+ * @param trust_anchor_file Trust anchor file PVACMS wrote beside its certificate authority keychain.
+ * @return true if authnstd exited with status 0; false on copy or fork failure or non-zero exit.
  */
 bool runAuthnstd(const std::string& name, const std::string& usage,
-                  const std::string& keychain_path) {
+                  const std::string& keychain_path, const std::string& trust_anchor_file) {
+    if (!copyFile(trust_anchor_file, keychain_path)) {
+        log_warn_printf(perflog, "Cannot copy the trust anchor file %s to %s\n",
+                        trust_anchor_file.c_str(), keychain_path.c_str());
+        return false;
+    }
     const pid_t pid = fork();
     if (pid < 0)
         return false;
@@ -538,9 +573,15 @@ public:
 
     bool start(const size_t max_array_size, const IocType ioc_type,
                const std::string& server_keychain = {},
-               const std::string& pvname = "PVXPERF:CA:BENCH") {
+               const std::string& pvname = "PVXPERF:CA:BENCH",
+               const uint16_t pvacms_udp_port = 0u) {
         const size_t nelm = std::max(max_array_size, static_cast<size_t>(1));
         pvname_ = pvname;
+
+        // The IOC's certificate status client searches its beacon destinations.
+        std::string beacon_addrs = "127.0.0.1";
+        if (pvacms_udp_port)
+            beacon_addrs += " 127.0.0.1:" + std::to_string(pvacms_udp_port);
 
         tmp_db_path_ = (ioc_type == IocType::PVXS)
             ? "/tmp/pvxperf_pvxs_bench.db" : "/tmp/pvxperf_bench.db";
@@ -581,9 +622,9 @@ public:
                 setenv("EPICS_PVA_ADDR_LIST", "127.0.0.1", 1);
                 setenv("EPICS_PVA_AUTO_ADDR_LIST", "NO", 1);
                 setenv("EPICS_PVAS_AUTO_BEACON_ADDR_LIST", "NO", 1);
-                setenv("EPICS_PVAS_BEACON_ADDR_LIST", "127.0.0.1", 1);
+                setenv("EPICS_PVAS_BEACON_ADDR_LIST", beacon_addrs.c_str(), 1);
                 if (!server_keychain.empty())
-                    setenv("PVXS_TLS_KEYCHAIN", server_keychain.c_str(), 1);
+                    setenv("EPICS_PVAS_TLS_KEYCHAIN", server_keychain.c_str(), 1);
                 const std::string bin = std::string(PVXPERF_PVXS) +
                     "/bin/" + PVXPERF_EPICS_HOST_ARCH + "/softIocPVX";
                 execl(bin.c_str(), "softIocPVX", "-d", tmp_db_path_.c_str(), nullptr);
@@ -648,6 +689,9 @@ public:
 
     bool is_running() const { return pid_ > 0; }
 
+    /** @brief Make the waveform hold this many doubles, which every protocol then reads. */
+    bool setArraySize(const size_t array_size) const { return seedWaveform(array_size); }
+
 private:
     bool seedWaveform(const size_t nelm) const {
         const int st = ca_context_create(ca_enable_preemptive_callback);
@@ -675,7 +719,7 @@ private:
 
         ca_clear_channel(ch);
         ca_context_destroy();
-        log_info_printf(perflog, "Seeded PVXPERF:CA:BENCH with %zu doubles\n", nelm);
+        log_info_printf(perflog, "Seeded %s with %zu doubles\n", pvname_.c_str(), nelm);
         return true;
     }
 
@@ -718,6 +762,20 @@ GetResult computeGetStats(std::vector<double>& get_times,
     return r;
 }
 
+/**
+ * @brief Warn when a reply does not hold the array the row measures.
+ * @param label       Protocol label for the warning.
+ * @param got         Number of elements in the reply.
+ * @param array_size  Number of elements the row measures.
+ * @param last        The reply's last element, ignored when it has none.
+ */
+void smokeTest(const std::string& label, const size_t got, const size_t array_size, const double last) {
+    if (got != array_size)
+        log_warn_printf(perflog, "%s smoke test failed: %zu elements, expected %zu\n", label.c_str(), got, array_size);
+    else if (got && last != 1.0)
+        log_warn_printf(perflog, "%s smoke test failed: last element = %f\n", label.c_str(), last);
+}
+
 GetResult runPvaGetBenchmarkWithContext(
     client::Context& ctxt,
     const std::string& label,
@@ -740,10 +798,8 @@ GetResult runPvaGetBenchmarkWithContext(
 
         {
             auto val = ctxt.get(pvname).field("value").exec()->wait(5.0);
-            auto arr = val["value"].as<shared_array<const double>>();
-            if (!arr.empty() && arr[arr.size() - 1] != 1.0)
-                log_warn_printf(perflog, "%s smoke test failed: last element = %f\n",
-                                label.c_str(), arr[arr.size() - 1]);
+            const auto arr = val["value"].as<shared_array<const double>>();
+            smokeTest(label, arr.size(), array_size, arr.empty() ? 0.0 : arr[arr.size() - 1]);
         }
 
         for (uint32_t s = 0; s < num_samples; s++) {
@@ -789,9 +845,7 @@ GetResult runPvaGetBenchmarkWithContext(
             });
             if (done.wait(5.0) && val) {
                 const auto arr = val["value"].as<shared_array<const double>>();
-                if (!arr.empty() && arr[arr.size() - 1] != 1.0)
-                    log_warn_printf(perflog, "%s smoke test failed: last element = %f\n",
-                                    label.c_str(), arr[arr.size() - 1]);
+                smokeTest(label, arr.size(), array_size, arr.empty() ? 0.0 : arr[arr.size() - 1]);
             }
         }
 
@@ -857,9 +911,8 @@ GetResult runPvaGetBenchmarkWithContext(
                 done.signal();
             });
             if (done.wait(5.0) && val) {
-                auto arr = val["value"].as<shared_array<const double>>();
-                if (!arr.empty() && arr[arr.size() - 1] != 1.0)
-                    log_warn_printf(perflog, "%s smoke test failed: last element = %f\n", label.c_str(), arr[arr.size() - 1]);
+                const auto arr = val["value"].as<shared_array<const double>>();
+                smokeTest(label, arr.size(), array_size, arr.empty() ? 0.0 : arr[arr.size() - 1]);
             }
         }
 
@@ -1172,8 +1225,7 @@ GetResult runEpicsPvaGetBenchmark(
             if (field) {
                 pvd::PVDoubleArray::const_svector data;
                 field->getAs(data);
-                if (!data.empty() && data.back() != 1.0)
-                    log_warn_printf(perflog, "%s smoke test failed: last element = %f\n", label.c_str(), data.back());
+                smokeTest(label, data.size(), array_size, data.empty() ? 0.0 : data.back());
             }
         }
 
@@ -1223,9 +1275,7 @@ GetResult runEpicsPvaGetBenchmark(
         if (field) {
             pvd::PVDoubleArray::const_svector data;
             field->getAs(data);
-            if (!data.empty() && data.back() != 1.0)
-                log_warn_printf(perflog, "%s smoke test failed: last element = %f\n",
-                                label.c_str(), data.back());
+            smokeTest(label, data.size(), array_size, data.empty() ? 0.0 : data.back());
         }
     }
 
@@ -2088,12 +2138,13 @@ int main(int argc, char* argv[]) {
 
             const std::string server_kc = tmp_cms_dir + "/server.p12";
             const std::string client_kc = tmp_cms_dir + "/client.p12";
+            const std::string trust_anchor = tmp_cms_dir + "/trust_anchor.p12";
 
-            if (!runAuthnstd("pvxperf-server", "server", server_kc)) {
+            if (!runAuthnstd("pvxperf-server", "server", server_kc, trust_anchor)) {
                 std::cerr << "Error: failed to provision server keychain" << std::endl;
                 return 1;
             }
-            if (!runAuthnstd("pvxperf-client", "client", client_kc)) {
+            if (!runAuthnstd("pvxperf-client", "client", client_kc, trust_anchor)) {
                 std::cerr << "Error: failed to provision client keychain" << std::endl;
                 return 1;
             }
@@ -2141,7 +2192,8 @@ int main(int argc, char* argv[]) {
         auto requirePvxsIoc = [&]() -> bool {
             if (pvxs_ioc.is_running()) return true;
             if (!pvxs_ioc.start(max_size, IocType::PVXS, keychain,
-                                "PVXPERF:PVXS:BENCH")) {
+                                "PVXPERF:PVXS:BENCH",
+                                setup_cms ? kPvacmsUdpPort : 0u)) {
                 std::cerr << "Warning: softIocPVX failed to start" << std::endl;
                 return false;
             }
@@ -2179,9 +2231,12 @@ int main(int argc, char* argv[]) {
                 std::unique_ptr<server::Server> srv;
                 std::unique_ptr<client::Context> ctxt;
                 std::string pvname;
+                std::shared_ptr<BenchmarkSource> src;
             };
 
             PvxsBenchServer bench_server;
+            // The IOC serving this mode, if any, resized for each row.
+            CaIocProcess* ioc = nullptr;
 
             const bool is_pvxs_mode = (mode == ProtocolMode::PVXS_PVA ||
                                        mode == ProtocolMode::SPVA ||
@@ -2192,6 +2247,7 @@ int main(int argc, char* argv[]) {
             if (is_ca_mode) {
                 pvxs_ioc.stop();
                 if (!requireCaIoc()) continue;
+                ioc = &ca_ioc;
             } else if (is_pvxs_mode && !pvxs_shares_ca_ioc) {
                 ca_ioc.stop();
             }
@@ -2214,6 +2270,7 @@ int main(int argc, char* argv[]) {
                         continue;
                     }
                 }
+                ioc = this_mode_uses_ca_ioc ? &ca_ioc : &pvxs_ioc;
 
                 auto cconfig = client::Config::fromEnv();
                 if (mode == ProtocolMode::PVXS_PVA) {
@@ -2239,12 +2296,9 @@ int main(int argc, char* argv[]) {
 
             } else if (mode == ProtocolMode::PVXS_PVA) {
                 // In-process mode: BenchmarkSource server
-                const size_t pvxs_pva_max_size = sizes.empty() ? static_cast<size_t>(1) :
-                    *std::max_element(sizes.begin(), sizes.end());
                 auto sconfig = loopbackServerConfig();
                 sconfig.tls_disabled = true;
-                auto src = std::make_shared<BenchmarkSource>(
-                    "PVXPERF:PVXS_PVA:BENCH", static_cast<uint32_t>(pvxs_pva_max_size));
+                auto src = std::make_shared<BenchmarkSource>("PVXPERF:PVXS_PVA:BENCH", sizes);
                 auto srv = sconfig.build()
                     .addSource("bench", src)
                     .start();
@@ -2253,18 +2307,16 @@ int main(int argc, char* argv[]) {
                 bench_server.ctxt.reset(new client::Context(cconfig.build()));
                 bench_server.srv.reset(new server::Server(std::move(srv)));
                 bench_server.pvname = "PVXPERF:PVXS_PVA:BENCH";
+                bench_server.src = src;
 
             } else if (mode == ProtocolMode::SPVA) {
-                const size_t spva_max_size = sizes.empty() ? static_cast<size_t>(1) :
-                    *std::max_element(sizes.begin(), sizes.end());
                 auto sconfig = loopbackServerConfig();
                 sconfig.tls_disabled = false;
                 sconfig.tls_keychain_file = keychain;
 #ifdef PVXS_ENABLE_EXPERT_API
                 sconfig.disableStatusCheck(true);
 #endif
-                auto src = std::make_shared<BenchmarkSource>(
-                    "PVXPERF:SPVA:BENCH", static_cast<uint32_t>(spva_max_size));
+                auto src = std::make_shared<BenchmarkSource>("PVXPERF:SPVA:BENCH", sizes);
                 auto srv = sconfig.build()
                     .addSource("bench", src)
                     .start();
@@ -2277,16 +2329,14 @@ int main(int argc, char* argv[]) {
                 bench_server.ctxt.reset(new client::Context(cconfig.build()));
                 bench_server.srv.reset(new server::Server(std::move(srv)));
                 bench_server.pvname = "PVXPERF:SPVA:BENCH";
+                bench_server.src = src;
 
             } else if (mode == ProtocolMode::SPVA_CERTMON) {
-                const size_t spva_certmon_max_size = sizes.empty() ? static_cast<size_t>(1) :
-                    *std::max_element(sizes.begin(), sizes.end());
                 const uint16_t cms_port = setup_cms ? kPvacmsUdpPort : 0u;
                 auto sconfig = loopbackServerConfig(cms_port);
                 sconfig.tls_disabled = false;
                 sconfig.tls_keychain_file = keychain;
-                auto src = std::make_shared<BenchmarkSource>(
-                    "PVXPERF:SPVA_CERTMON:BENCH", static_cast<uint32_t>(spva_certmon_max_size));
+                auto src = std::make_shared<BenchmarkSource>("PVXPERF:SPVA_CERTMON:BENCH", sizes);
                 auto srv = sconfig.build()
                     .addSource("bench", src)
                     .start();
@@ -2299,11 +2349,19 @@ int main(int argc, char* argv[]) {
                 bench_server.ctxt.reset(new client::Context(cconfig.build()));
                 bench_server.srv.reset(new server::Server(std::move(srv)));
                 bench_server.pvname = "PVXPERF:SPVA_CERTMON:BENCH";
+                bench_server.src = src;
                 // Wait for the cert-status client to settle
                 std::this_thread::sleep_for(std::chrono::milliseconds(500));
             }
 
             for (const auto array_size : sizes) {
+                if (bench_server.src) {
+                    bench_server.src->setArraySize(array_size);
+                } else if (ioc && !ioc->setArraySize(array_size)) {
+                    std::cerr << "Warning: skipping " << protocolModeStr(mode) << " array_size=" << array_size
+                              << " - cannot resize the IOC waveform" << std::endl;
+                    continue;
+                }
                 for (const auto par : parallelisms) {
                     log_info_printf(perflog,
                         "Benchmarking %s array_size=%zu parallelism=%u samples=%u...\n",
