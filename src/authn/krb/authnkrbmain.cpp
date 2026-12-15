@@ -58,7 +58,7 @@ void defineOptions(CLI::App &app, ConfigKrb &config, bool &verbose, bool &debug,
         ->transform([](std::string value) { return certs::readIssuerId(value); });
 
     app.add_option("-u,--cert-usage", usage, "Certificate usage.  `server`, `client`, `ioc`");
-    app.add_option("-t,--time", cert_validity_mins, "Duration of the certificate in minutes.  Default kerberos ticket lifetime");
+    app.add_option("-t,--time", cert_validity_mins, "Duration of the certificate in minutes.  Default set by PVACMS for the usage");
 
     app.add_option("--krb-validator", config.krb_validator, "Specify kerberos validator name.  Default `pvacms`");
     app.add_option("--krb-realm", config.krb_realm, "Specify the kerberos realm.  If not specified we'll take it from the ticket");
@@ -75,7 +75,7 @@ void showHelp(const char *const program_name) {
     std::cout << "authnkrb - Secure PVAccess Kerberos Authenticator\n"
               << std::endl
               << "Generates client, server, or ioc certificates based on the kerberos Authenticator. \n"
-              << "Uses current kerberos ticket to create certificates with the same validity as the ticket.\n"
+              << "Uses the current kerberos ticket. The certificate must be renewed before the ticket expires.\n"
               << std::endl
               << "usage:\n"
               << "  " << program_name << " [options]                         Create certificate\n"
@@ -87,6 +87,7 @@ void showHelp(const char *const program_name) {
               << "        --krb-validator <service-name>       Specify kerberos validator name.  Default `pvacms`\n"
               << "        --krb-realm <krb-realm>              Specify the kerberos realm.  If not specified we'll take it from the ticket\n"
               << "  (-t | --time) <minutes>                    Duration of the certificate in minutes.  e.g. 30 or 1d or 1y3M2d4m\n"
+              << "                                             Default set by PVACMS for the usage\n"
               << "  (-D | --daemon)                            Start a daemon that re-requests a certificate on expiration`\n"
               << "        --cert-pv-prefix <cert_pv_prefix>    Specifies the pv prefix to use to contact PVACMS.  Default `CERT`\n"
               << "        --add-config-uri                     Add a config uri to the generated certificate\n"

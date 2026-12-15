@@ -68,7 +68,7 @@ namespace auth {
 
     app.add_option("-u,--cert-usage", usage, "Certificate usage.  `server`, `client`, `ioc`");
 
-    app.add_option("-t,--time", cert_validity_mins, "Duration of the certificate in minutes.  Default 30 days");
+    app.add_option("-t,--time", cert_validity_mins, "Duration of the certificate in minutes.  Default set by PVACMS for the usage");
 
     app.add_option("-n,--name", name, "Specify Certificate's name");
     app.add_option("-o,--organization", organization, "Specify the Certificate's Organisation");
@@ -106,6 +106,7 @@ void showHelp(const char *program_name) {
               << "                                             unit first: `--ou staff --ou beamline` means staff is inside beamline\n"
               << "  (-c | --country) <country>                 Specify country for the certificate. Default locale setting if detectable otherwise `US`\n"
               << "  (-t | --time) <minutes>                    Duration of the certificate in minutes.  e.g. 30 or 1d or 1y3M2d4m\n"
+              << "                                             Default set by PVACMS for the usage\n"
               << "  (-D | --daemon)                            Start a daemon that re-requests a certificate on expiration`\n"
               << "        --cert-pv-prefix <cert_pv_prefix>    Specifies the pv prefix to use to contact PVACMS.  Default `CERT`\n"
               << "        --add-config-uri                     Add a config uri to the generated certificate\n"

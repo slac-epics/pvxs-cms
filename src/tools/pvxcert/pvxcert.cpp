@@ -150,7 +150,7 @@ int readParameters(const int argc, char *argv[], const char *program_name, clien
                   << "                                             APPROVE pending certificate approval request (ADMIN ONLY)\n"
                   << "  " << program_name << " [options] (-D | --deny) <cert_id>  DENY pending certificate approval request (ADMIN ONLY)\n"
                   << "  " << program_name << " [options] (-R | --revoke) <cert_id>\n"
-                  << "                                             REVOKE certificate (ADMIN ONLY)\n"
+                  << "                                             REVOKE certificate (ADMIN, or the certificate's own holder)\n"
                   << "  " << program_name << " [options] (-l | --list)     List certificates\n"
                   << "  " << program_name << " [options] --review-pending    Review certificates awaiting a decision\n"
                   << "  " << program_name << " [options] --review-issued     Review issued certificates for revocation\n"

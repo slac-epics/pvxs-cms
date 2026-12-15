@@ -78,7 +78,7 @@ void defineOptions(CLI::App &app, ConfigLdap &config, bool &verbose, bool &debug
 
     app.add_option("-u,--cert-usage", usage, "Certificate usage.  `server`, `client`, `ioc`");
 
-    app.add_option("-t,--time", cert_validity_mins, "Duration of the certificate in minutes.");
+    app.add_option("-t,--time", cert_validity_mins, "Duration of the certificate in minutes.  Default set by PVACMS for the usage");
 
     app.add_option("-n,--name", name, "Specify the LDAP user name e.g. name e.g. becomes uid=name.  Defaults to logged in username");
     app.add_option("-o,--organization", organization, "Specify the organization e.g. epics.org e.g. becomes dc=epics, dc=org.  Defaults to hostname");
@@ -94,7 +94,7 @@ void showHelp(const char * const program_name) {
         << "Generates client, server, or ioc certificates based on the LDAP credentials. \n"
         << std::endl
         << "usage:\n"
-        << "  " << program_name << " [options]                        Create certificate in PENDING_APPROVAL state\n"
+        << "  " << program_name << " [options]                        Create certificate\n"
         << "  " << program_name << " (-h | --help)                    Show this help message and exit\n"
         << "  " << program_name << " (-V | --version)                 Print version and exit\n"
         << std::endl
@@ -107,6 +107,7 @@ void showHelp(const char * const program_name) {
         << "                                             e.g. epics.org ==> LDAP: dc=epics, dc=org ==> Cert: O=epics.org\n"
         << "                                             Default <hostname>\n"
         << "  (-t | --time) <minutes>                    Duration of the certificate in minutes.  e.g. 30 or 1d or 1y3M2d4m\n"
+        << "                                             Default set by PVACMS for the usage\n"
         << "  (-p | --password) <name>                   Specify LDAP password. If not specified will prompt for password\n"
         << "        --ldap-host <hostname>               LDAP server host\n"
         << "        --ldap-port <port>                   LDAP serever port\n"
