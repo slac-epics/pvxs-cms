@@ -27,6 +27,7 @@
 #include <string>
 #include <vector>
 
+#include <asLib.h>
 #include <epicsThread.h>
 #include <epicsUnitTest.h>
 #include <testMain.h>
@@ -34,7 +35,9 @@
 #include <pvxs/client.h>
 #include <pvxs/nt.h>
 
-#ifdef UNIX
+// pvacms writes an access security file with METHOD and AUTHORITY rules, which Base reads only
+// when it defines EPICS_ASLIB_HAS_IDENTITY
+#if defined(UNIX) && defined(EPICS_ASLIB_HAS_IDENTITY)
 #include <csignal>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -266,6 +269,13 @@ pvxs::client::Context loopbackClient(const std::string &port) {
     return config.build();
 }
 
+// Shows a child's log when a step that depends on it has failed
+void reportLog(const std::string &label, const std::string &path) {
+    std::istringstream lines(readFile(path));
+    std::string line;
+    for (int shown = 0; std::getline(lines, line) && shown < 60; ++shown) testDiag("%s | %s", label.c_str(), line.c_str());
+}
+
 // The identifier of the newest certificate with the given common name
 std::string certificateId(const std::string &database, const std::string &issuer, const std::string &name) {
     char cert_id[64];
@@ -369,7 +379,10 @@ MAIN(testrenewal) {
     // the requested minute becomes the renew-by date while the certificate lasts much longer.
     auto pvacms = start(pvacms_program, {"-d", database, "--certs-dont-require-approval", "--disallow-custom-durations"},
                         pvacms_env, work + "/pvacms.log");
-    testOk(pvacms.waitForText("PVACMS Service Running", 60), "pvacms starts");
+    if (!testOk(pvacms.waitForText("PVACMS Service Running", 60), "pvacms starts")) {
+        if (!pvacms.alive()) testDiag("pvacms exited with code %d", pvacms.code);
+        reportLog("pvacms", pvacms.log);
+    }
     {
         const std::string banner = readFile(pvacms.log), label = "Issuer SKID";
         const auto line = banner.find(label);
@@ -378,8 +391,9 @@ MAIN(testrenewal) {
         testDiag("Issuer: %s", issuer.c_str());
     }
 
-    testOk(run(authnstd, request, client_env("client"), work + "/create.log") == 0,
-           "authnstd obtains a certificate");
+    if (!testOk(run(authnstd, request, client_env("client"), work + "/create.log") == 0,
+                "authnstd obtains a certificate"))
+        reportLog("authnstd", work + "/create.log");
     const auto created = certificate(database, name);
     const auto now = static_cast<long long>(time(nullptr));
     testOk(created.count == 1 && created.status == kValid, "one VALID certificate is recorded");
@@ -508,14 +522,13 @@ MAIN(testrenewal) {
         run(pvxcert, {"-R", certificateId(database, issuer, minted)}, admin_env, work + "/minted-revoke.log");
         minted_daemon.waitForText("Certificate identifier", kMonitorPass);
         std::string published;
-        try {
-            published = loopbackClient(setting(minted_env, "EPICS_PVAS_SERVER_PORT"))
-                            .get(config_pv)
-                            .exec()
-                            ->wait(10.0)["renew_by"]
-                            .as<std::string>();
-        } catch (const std::exception &error) {
-            testDiag("%s", error.what());
+        if (!config_pv.empty()) {
+            try {
+                auto minted_client = loopbackClient(setting(minted_env, "EPICS_PVAS_SERVER_PORT"));
+                published = minted_client.get(config_pv).exec()->wait(10.0)["renew_by"].as<std::string>();
+            } catch (const std::exception &error) {
+                testDiag("%s", error.what());
+            }
         }
         testOk(!config_pv.empty() && !published.empty(),
                "after its certificate is revoked the daemon publishes the new renew-by date (\"%s\")",
@@ -538,7 +551,11 @@ MAIN(testrenewal) {
 
 MAIN(testrenewal) {
     testPlan(1);
+#ifdef UNIX
+    testSkip(1, "pvacms needs an EPICS Base that reads METHOD and AUTHORITY access security rules");
+#else
     testSkip(1, "Starting pvacms and authnstd needs Unix process control");
+#endif
     return testDone();
 }
 
