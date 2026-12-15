@@ -296,7 +296,8 @@ struct RenewalManager {
                 }
                 return true; // either restarted onto a new PV, or will retry next update
             case CertStatusAction::ExitNonRenewable:
-                log_err_printf(config, "%s: certificate is not renewable (no usable renew-by); stopping daemon\n", pv_name.c_str());
+                log_warn_printf(config, "%s: the certificate has no renew-by date before its expiry, so there is nothing to renew; stopping the daemon\n",
+                                pv_name.c_str());
                 stopDaemon(15);
                 return true;
             case CertStatusAction::None:
