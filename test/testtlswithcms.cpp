@@ -739,6 +739,31 @@ void testKeychainConfiguration()
     epicsEnvUnset("EPICS_ADMIN_TLS_KEYCHAIN");
 }
 
+// The configuration dump names each validity by the variable PVACMS reads it from.
+void testValidityConfiguration()
+{
+    testShow() << __func__;
+
+    ConfigCms conf;
+    epicsEnvSet("EPICS_PVACMS_CERT_VALIDITY_CLIENT", "1d");
+    epicsEnvSet("EPICS_PVACMS_CERT_VALIDITY_SERVER", "2d");
+    epicsEnvSet("EPICS_PVACMS_CERT_VALIDITY_IOC", "3d");
+    conf.applyCmsEnv({});
+    testEq(conf.default_client_cert_validity, "1d");
+    testEq(conf.default_server_cert_validity, "2d");
+    testEq(conf.default_ioc_cert_validity, "3d");
+
+    ConfigCms::defs_t defs;
+    conf.updateDefs(defs);
+    testEq(defs["EPICS_PVACMS_CERT_VALIDITY_CLIENT"], "1d");
+    testEq(defs["EPICS_PVACMS_CERT_VALIDITY_SERVER"], "2d");
+    testEq(defs["EPICS_PVACMS_CERT_VALIDITY_IOC"], "3d");
+
+    epicsEnvUnset("EPICS_PVACMS_CERT_VALIDITY_CLIENT");
+    epicsEnvUnset("EPICS_PVACMS_CERT_VALIDITY_SERVER");
+    epicsEnvUnset("EPICS_PVACMS_CERT_VALIDITY_IOC");
+}
+
 }  // namespace
 
 /**
@@ -746,10 +771,11 @@ void testKeychainConfiguration()
  * @return test runner status (non-zero for errors)
  */
 MAIN(testtlswithcms) {
-    testPlan(191);
+    testPlan(197);
     testSetup();
     logger_config_env();
     testKeychainConfiguration();
+    testValidityConfiguration();
     const auto tester = new Tester();
 
     tester->createCertStatuses();

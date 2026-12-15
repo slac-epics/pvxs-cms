@@ -314,9 +314,9 @@ void ConfigCms::updateDefs(defs_t &defs) const {
     if (default_client_cert_validity == default_server_cert_validity && default_server_cert_validity == default_ioc_cert_validity) {
         defs["EPICS_PVACMS_CERT_VALIDITY"] = default_client_cert_validity;
     } else {
-        defs["EPICS_PVACMS_CLIENT_CERT_VALIDITY"] = default_client_cert_validity ;
-        defs["EPICS_PVACMS_SERVER_CERT_VALIDITY"] = default_server_cert_validity;
-        defs["EPICS_PVACMS_IOC_CERT_VALIDITY"] = default_ioc_cert_validity;
+        defs["EPICS_PVACMS_CERT_VALIDITY_CLIENT"] = default_client_cert_validity;
+        defs["EPICS_PVACMS_CERT_VALIDITY_SERVER"] = default_server_cert_validity;
+        defs["EPICS_PVACMS_CERT_VALIDITY_IOC"] = default_ioc_cert_validity;
     }
     defs["EPICS_PVACMS_CERT_AUTH_VALIDITY"] = cert_auth_validity;
     defs["EPICS_PVACMS_CERTS_REQUIRE_SUBSCRIPTION"] = (cert_status_subscription == DEFAULT) ? "DEFAULT" : (cert_status_subscription == YES) ? "YES" : "NO";
