@@ -2813,6 +2813,10 @@ int readParameters(int argc,
 
     CLI11_PARSE(app, argc, argv);
 
+    // Configure the authenticators again now that their options are parsed.
+    for (auto &authn_entry : AuthRegistry::getRegistry())
+        authn_entry.second->configure(*authn_config_map.at(authn_entry.first));
+
     if (help) {
         std::string authn_help, authn_options;
         for (auto &authn_entry : AuthRegistry::getRegistry())

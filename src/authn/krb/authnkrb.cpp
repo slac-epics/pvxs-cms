@@ -7,6 +7,8 @@
 #include "authnkrb.h"
 #include "certdate.h"
 
+#include <envDefs.h>
+
 #include <stdexcept>
 #include <string>
 
@@ -89,6 +91,16 @@ std::shared_ptr<AuthnCredentials> AuthNKrb::getCredentials(const client::Config 
                      kerberos_credentials->organization.c_str(), kerberos_credentials->not_before, kerberos_credentials->not_after);
 
     return kerberos_credentials;
+}
+
+void AuthNKrb::configure(const client::Config &config) {
+    auto &config_krb = dynamic_cast<const ConfigKrb &>(config);
+    krb_validator = config_krb.krb_validator;
+    krb_realm = config_krb.krb_realm.empty() ? PVXS_KRB_DEFAULT_VALIDATOR_REALM : config_krb.krb_realm;
+    krb_validator_service_name = SB() << krb_validator << PVXS_KRB_DEFAULT_VALIDATOR_CLUSTER_PART << krb_realm;
+    krb_keytab_file = config_krb.krb_keytab;
+    // GSS-API finds the acceptor keytab through KRB5_KTNAME.
+    if (!krb_keytab_file.empty()) epicsEnvSet("KRB5_KTNAME", krb_keytab_file.c_str());
 }
 
 /**
@@ -321,7 +333,7 @@ bool AuthNKrb::verify(Value &ccr, time_t &authenticated_expiration_date) const {
     if (krb_keytab_file.empty()) {
         log_debug_printf(auth_krb, "Keytab is NOT configured - ***exiting***: %s\n", krb_keytab_file.c_str());
         throw std::runtime_error(
-            "KRB5_KTNAME environment variable needs to be set to point to the location of the keytab.  e.g. ~/.config/pva/1.5/pvacms.keytab");
+            "Set KRB5_KTNAME or --krb-keytab to the location of the keytab.  e.g. ~/.config/pva/1.5/pvacms.keytab");
     }
 
     // Acquire the correct server credentials.
@@ -343,7 +355,8 @@ bool AuthNKrb::verify(Value &ccr, time_t &authenticated_expiration_date) const {
     major_status = gss_acquire_cred(&minor_status, serverName, GSS_C_INDEFINITE, GSS_C_NO_OID_SET, GSS_C_ACCEPT, &serverCred, nullptr, nullptr);
     if (GSS_ERROR(major_status)) {
         log_debug_printf(auth_krb, "Failed to acquire server credentials: %s\n", krb_validator_service_name.c_str());
-        throw std::runtime_error("Failed to acquire server credentials");
+        throw std::runtime_error(SB() << "Failed to acquire server credentials for " << krb_validator_service_name << ": "
+                                      << gssErrorDescription(major_status, minor_status));
     }
 
     // Extract and decode the client token from the CCR.

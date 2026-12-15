@@ -106,15 +106,11 @@ class AuthNKrb final : public Auth {
      * This function applies the kerberos specific configuration to the authenticator.
      * It sets the kerberos validator service name and the kerberos realm for use in the authenticator client,
      * and the realm and the kerberos keytab file for use in the PVACMS kerberos verifier.
+     * The realm defaults to EPICS.ORG, and a keytab is passed to GSS-API in KRB5_KTNAME.
      *
      * @param config the configuration for the authenticator
      */
-    void configure(const client::Config &config) override {
-        auto &config_krb = dynamic_cast<const ConfigKrb &>(config);
-        krb_validator_service_name = SB() << config_krb.krb_validator << PVXS_KRB_DEFAULT_VALIDATOR_CLUSTER_PART << config_krb.krb_realm;
-        krb_realm = config_krb.krb_realm;
-        krb_keytab_file = config_krb.krb_keytab;
-    }
+    void configure(const client::Config &config) override;
 
     /**
      * Update the definitions with the kerberos authenticator specific definitions.
@@ -128,7 +124,7 @@ class AuthNKrb final : public Auth {
     void updateDefs(client::Config::defs_t &defs) const override {
         defs["KRB5_KTNAME"] = krb_keytab_file;
         defs["KRB5_CLIENT_KTNAME"] = krb_keytab_file;
-        defs["EPICS_AUTH_KRB_VALIDATOR_SERVICE"] = krb_validator_service_name;
+        defs["EPICS_AUTH_KRB_VALIDATOR_SERVICE"] = krb_validator;
         defs["EPICS_AUTH_KRB_REALM"] = krb_realm;
     }
 
@@ -151,7 +147,7 @@ class AuthNKrb final : public Auth {
     std::string getOptionsHelpText() override {
         return "\n"
                "kerberos options\n"
-               "        --krb-keytab <keytab file>           kerberos keytab file for non-interactive login`\n"
+               "        --krb-keytab <keytab file>           kerberos keytab holding the PVACMS service key\n"
                "        --krb-realm <realm>                  kerberos realm.  Default `EPICS.ORG`\n"
                "        --krb-validator <validator-service>  pvacms kerberos service name.  Default `pvacms`\n";
     }
@@ -172,7 +168,7 @@ class AuthNKrb final : public Auth {
      */
     void addOptions(CLI::App &app, std::map<const std::string, std::unique_ptr<client::Config>> &authn_config_map) override {
         auto &config = authn_config_map.at(PVXS_KRB_AUTH_TYPE);
-        auto config_krb = dynamic_cast<const ConfigKrb &>(*config);
+        auto &config_krb = dynamic_cast<ConfigKrb &>(*config);
         app.add_option("--krb-keytab", config_krb.krb_keytab, "kerberos keytab file.");
         app.add_option("--krb-realm", config_krb.krb_realm, "kerberos realm.");
         app.add_option("--krb-validator", config_krb.krb_validator, "pvacms kerberos validator service name");
@@ -180,6 +176,7 @@ class AuthNKrb final : public Auth {
 
    private:
     gss_OID_desc krb5_oid_desc{};
+    std::string krb_validator{PVXS_KRB_DEFAULT_VALIDATOR_SERVICE};
     std::string krb_validator_service_name{PVXS_KRB_DEFAULT_VALIDATOR_SERVICE_NAME};
     std::string krb_keytab_file{};
     std::string krb_realm{PVXS_KRB_DEFAULT_VALIDATOR_REALM };
