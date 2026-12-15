@@ -902,6 +902,7 @@ CertData getCertificate(bool & /*retrieved_credentials*/,
 
             // Read the certificate and private key back from the keychain file for info and verification
             cert_data = IdFileFactory::create(tls_keychain_file, tls_keychain_pwd)->getCertDataFromFile();
+            cert_data.renew_by = renew_by;
 
             // Verify the delivered certificate authority matches the issuer we committed to trust.
             // On mismatch, remove the just-written keychain so a substituted authority is never

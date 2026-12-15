@@ -10,7 +10,8 @@
  * VALID in place, and neither an older certificate with the same key nor one whose renew-by date
  * is its expiry is renewed in place. An administrator can revoke a certificate past its renew-by
  * date. PVACMS refuses a put to a listing view and answers a request it cannot read with an error,
- * and the daemon refuses a put to its configuration channel.
+ * and the daemon refuses a put to its configuration channel. A daemon whose certificate is revoked
+ * publishes the renew-by date of the one it is issued next.
  *
  * Dates are moved in the database so each step waits for one status-monitor pass, not for the
  * dates themselves.
@@ -265,6 +266,15 @@ pvxs::client::Context loopbackClient(const std::string &port) {
     return config.build();
 }
 
+// The identifier of the newest certificate with the given common name
+std::string certificateId(const std::string &database, const std::string &issuer, const std::string &name) {
+    char cert_id[64];
+    snprintf(cert_id, sizeof(cert_id), "%s:%020llu", issuer.substr(0, 8).c_str(),
+             static_cast<unsigned long long>(
+                 scalar(database, "SELECT serial FROM certs WHERE CN = ?1 ORDER BY created_date DESC LIMIT 1", name)));
+    return cert_id;
+}
+
 // The value of one variable in an environment, or an empty string
 std::string setting(const std::vector<std::string> &environment, const std::string &variable) {
     for (const auto &entry : environment)
@@ -311,7 +321,7 @@ MAIN(testrenewal) {
     const std::string database = work + "/certs.db";
     const std::string name = "renewal";
 
-    testPlan(23);
+    testPlan(25);
 
     const auto pvacms_port = std::to_string(freePort());
     const auto pvacms_env = isolatedEnvironment({
@@ -460,9 +470,7 @@ MAIN(testrenewal) {
 
     // Renewal would return a certificate past its renew-by date to VALID, so it has to be revocable
     execute(database, "UPDATE certs SET status = 4 WHERE serial = (SELECT serial" + newest + ")", name);
-    char cert_id[64];
-    snprintf(cert_id, sizeof(cert_id), "%s:%020llu", issuer.substr(0, 8).c_str(),
-             static_cast<unsigned long long>(scalar(database, "SELECT serial" + newest, name)));
+    const std::string cert_id = certificateId(database, issuer, name);
     auto admin_env = client_env("admin");
     admin_env.push_back("EPICS_PVA_TLS_KEYCHAIN=" + work + "/pvacms/config/pva/1.5/admin.p12");
     testOk(run(pvxcert, {"-R", cert_id}, admin_env, work + "/revoke.log") == 0 &&
@@ -480,6 +488,40 @@ MAIN(testrenewal) {
     unreadable["path"] = "CERT:CREATE";
     testOk(remoteError([&] { client.rpc("CERT:CREATE", unreadable).exec()->wait(10.0); }),
            "a creation request without a public key is refused with an error");
+
+    // A revoked certificate is replaced by a new one, whose renew-by date the daemon publishes
+    {
+        const std::string minted = "renewal-minted";
+        const std::vector<std::string> minted_request{"-u", "client", "-n", minted, "-t", "1"};
+        std::vector<std::string> minted_daemon_request{"-D"};
+        minted_daemon_request.insert(minted_daemon_request.end(), minted_request.begin(), minted_request.end());
+        const auto minted_env = client_env("minted");
+        testOk(run(authnstd, minted_request, minted_env, work + "/minted-create.log") == 0,
+               "authnstd obtains a second certificate");
+        auto minted_daemon = start(authnstd, minted_daemon_request, minted_env, work + "/minted-daemon.log");
+        const std::string label = "Cert Config info available on: ";
+        minted_daemon.waitForText(label, 30);
+        const std::string log = readFile(minted_daemon.log);
+        const auto at = log.find(label);
+        const auto config_pv =
+            at == std::string::npos ? std::string() : log.substr(at + label.size(), log.find('\n', at) - at - label.size());
+        run(pvxcert, {"-R", certificateId(database, issuer, minted)}, admin_env, work + "/minted-revoke.log");
+        minted_daemon.waitForText("Certificate identifier", kMonitorPass);
+        std::string published;
+        try {
+            published = loopbackClient(setting(minted_env, "EPICS_PVAS_SERVER_PORT"))
+                            .get(config_pv)
+                            .exec()
+                            ->wait(10.0)["renew_by"]
+                            .as<std::string>();
+        } catch (const std::exception &error) {
+            testDiag("%s", error.what());
+        }
+        testOk(!config_pv.empty() && !published.empty(),
+               "after its certificate is revoked the daemon publishes the new renew-by date (\"%s\")",
+               published.c_str());
+        minted_daemon.stop();
+    }
 
     pvacms.stop();
     const int failures = testDone();
