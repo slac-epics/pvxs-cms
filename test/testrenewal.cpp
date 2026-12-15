@@ -9,7 +9,8 @@
  * a request with another key does not renew, a certificate past its renew-by date returns to
  * VALID in place, and neither an older certificate with the same key nor one whose renew-by date
  * is its expiry is renewed in place. An administrator can revoke a certificate past its renew-by
- * date. PVACMS refuses a put to a listing view and answers a request it cannot read with an error.
+ * date. PVACMS refuses a put to a listing view and answers a request it cannot read with an error,
+ * and the daemon refuses a put to its configuration channel.
  *
  * Dates are moved in the database so each step waits for one status-monitor pass, not for the
  * dates themselves.
@@ -253,6 +254,24 @@ bool waitFor(Condition condition, const double timeout) {
     return condition();
 }
 
+// A client that reaches only the server on this loopback port
+pvxs::client::Context loopbackClient(const std::string &port) {
+    auto config = pvxs::client::Config{}.applyDefs({
+        {"EPICS_PVA_NAME_SERVERS", "127.0.0.1:" + port},
+        {"EPICS_PVA_AUTO_ADDR_LIST", "NO"},
+        {"EPICS_PVA_ADDR_LIST", ""},
+    });
+    config.tls_disabled = true;
+    return config.build();
+}
+
+// The value of one variable in an environment, or an empty string
+std::string setting(const std::vector<std::string> &environment, const std::string &variable) {
+    for (const auto &entry : environment)
+        if (entry.compare(0, variable.size() + 1, variable + "=") == 0) return entry.substr(variable.size() + 1);
+    return {};
+}
+
 // True when the operation fails with an error the server sent, not a timeout or a local failure
 template <typename Operation>
 bool remoteError(Operation operation) {
@@ -292,7 +311,7 @@ MAIN(testrenewal) {
     const std::string database = work + "/certs.db";
     const std::string name = "renewal";
 
-    testPlan(22);
+    testPlan(23);
 
     const auto pvacms_port = std::to_string(freePort());
     const auto pvacms_env = isolatedEnvironment({
@@ -358,7 +377,8 @@ MAIN(testrenewal) {
            "the certificate has a renew-by date before it expires");
 
     dueForHint(database, name);
-    auto daemon = start(authnstd, with({"-D"}), client_env("client"), work + "/daemon.log");
+    const auto daemon_env = client_env("client");
+    auto daemon = start(authnstd, with({"-D"}), daemon_env, work + "/daemon.log");
     const bool daemon_renewed = daemon.waitForText("Certificate renewed successfully", kMonitorPass);
     epicsThreadSleep(3.0);  // the status update posted with the renewal reaches the daemon
     testOk(daemon_renewed, "the daemon renews when the renewal hint arrives");
@@ -367,6 +387,17 @@ MAIN(testrenewal) {
     testOk(renewed.count == 1 && renewed.serial == created.serial, "renewal keeps the certificate and its serial");
     testOk(renewed.renew_by > created.renew_by && renewed.renewal_due == 0,
            "renewal moves the renew-by date later and clears the renewal flag");
+    {
+        const std::string log = readFile(daemon.log), label = "Cert Config info available on: ";
+        const auto at = log.find(label);
+        const auto config_pv =
+            at == std::string::npos ? std::string() : log.substr(at + label.size(), log.find('\n', at) - at - label.size());
+        auto daemon_client = loopbackClient(setting(daemon_env, "EPICS_PVAS_SERVER_PORT"));
+        testOk(!config_pv.empty() && remoteError([&] {
+                   daemon_client.put(config_pv).set("renew_by", std::string("forged")).exec()->wait(10.0);
+               }),
+               "a put to the daemon's configuration channel is refused");
+    }
     daemon.stop();
 
     dueForHint(database, name);
@@ -438,13 +469,7 @@ MAIN(testrenewal) {
                scalar(database, "SELECT status" + newest, name) == kRevoked,
            "an administrator can revoke a PENDING_RENEWAL certificate");
 
-    auto client_config = pvxs::client::Config{}.applyDefs({
-        {"EPICS_PVA_NAME_SERVERS", "127.0.0.1:" + pvacms_port},
-        {"EPICS_PVA_AUTO_ADDR_LIST", "NO"},
-        {"EPICS_PVA_ADDR_LIST", ""},
-    });
-    client_config.tls_disabled = true;
-    auto client = client_config.build();
+    auto client = loopbackClient(pvacms_port);
     const auto view = "CERT:LIST:" + issuer.substr(0, 8) + ":EXPIRING";
     testOk(remoteError([&] { client.put(view).set("timeStamp.userTag", 4242).exec()->wait(10.0); }),
            "a put to a listing view is refused");

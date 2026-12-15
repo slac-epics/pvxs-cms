@@ -162,7 +162,7 @@ struct RenewalManager {
     int exit_code{0};                        // result propagated out of runAuthNDaemon
 
     RenewalManager(CertData&& cert, const std::function<CertData()>&& fn)
-        : cert_data(std::move(cert)), renew_fn(std::move(fn)), config_pv(server::SharedPV::buildMailbox()) {
+        : cert_data(std::move(cert)), renew_fn(std::move(fn)), config_pv(server::SharedPV::buildReadonly()) {
         auto client_config = client::Config::fromEnv();
         client_config.tls_disabled = true;
         client = client_config.build();
