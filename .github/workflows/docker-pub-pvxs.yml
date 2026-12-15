@@ -27,6 +27,10 @@ on:
     branches:
       - 'main'
 
+permissions:
+  contents: read
+  packages: write
+
 jobs:
   check_docker_changes:
     runs-on: ubuntu-22.04
