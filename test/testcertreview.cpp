@@ -270,14 +270,14 @@ std::vector<ReviewRow> issuedRows() {
 void testOnlyRevocableCertificatesAreOffered() {
     testDiag("a certificate that cannot be revoked is shown with a reason and never asked about");
 
-    // Tied to the server's own default: pvacms.h updateCertificateStatus's valid_status.
-    const std::vector<certstatus_t> server_revocable = {PENDING_APPROVAL, PENDING, VALID};
+    // Tied to the states onRevoke() in pvacms.cpp accepts.
+    const std::vector<certstatus_t> server_revocable = {PENDING_APPROVAL, PENDING, VALID, PENDING_RENEWAL};
     for (const auto status : server_revocable) testTrue(isRevocable(CERT_STATE(status)));
 
     // Walking every status the server defines, so a new one added to CERT_STATUS_LIST is
     // refused by default and has to be considered. The
-    // enumerators are consecutive from UNKNOWN, and REVOKED is declared last.
-    for (int status = UNKNOWN; status <= REVOKED; ++status) {
+    // enumerators are consecutive from UNKNOWN, and AUTHORITY_EXPIRED is declared last.
+    for (int status = UNKNOWN; status <= AUTHORITY_EXPIRED; ++status) {
         const auto expected = std::find(server_revocable.begin(), server_revocable.end(),
                                         static_cast<certstatus_t>(status)) != server_revocable.end();
         testEq(expected, isRevocable(CERT_STATE(status)));
@@ -343,7 +343,7 @@ void testNothingToReview() {
 }  // namespace
 
 MAIN(testcertreview) {
-    testPlan(58);
+    testPlan(61);
     testTwoDecisionsAreWritten();
     testStopLeavesTheRestUndecided();
     testCancelWritesNothing();
