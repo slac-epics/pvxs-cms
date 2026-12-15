@@ -173,6 +173,7 @@
     "SELECT not_before "              \
     "     , not_after "               \
     "     , renew_by "                \
+    "     , renewal_due "             \
     "FROM certs "                     \
     "WHERE serial = :serial"
 

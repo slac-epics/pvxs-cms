@@ -5,9 +5,10 @@
  */
 /**
  * Renewal against a running pvacms and authnstd: the renewal hint carries the stored renew-by
- * date, the daemon renews in place on it, a request with another key does not renew, a
- * certificate past its renew-by date returns to VALID in place, and neither an older certificate
- * with the same key nor one whose renew-by date is its expiry is renewed in place.
+ * date, the daemon renews in place on it, including a daemon started after the hint was sent,
+ * a request with another key does not renew, a certificate past its renew-by date returns to
+ * VALID in place, and neither an older certificate with the same key nor one whose renew-by date
+ * is its expiry is renewed in place.
  *
  * Dates are moved in the database so each step waits for one status-monitor pass, not for the
  * dates themselves.
@@ -271,7 +272,7 @@ MAIN(testrenewal) {
     const std::string database = work + "/certs.db";
     const std::string name = "renewal";
 
-    testPlan(18);
+    testPlan(19);
 
     const auto pvacms_port = std::to_string(freePort());
     const auto pvacms_env = isolatedEnvironment({
@@ -356,6 +357,12 @@ MAIN(testrenewal) {
     const auto other_key = certificate(database, name);
     testOk(other_key.count == 1 && other_key.renew_by == renewed.renew_by,
            "a request with another key does not renew the certificate");
+
+    // The hint has been sent with no daemon listening, so only the stored flag can reach one now
+    auto late_daemon = start(authnstd, with({"-D"}), client_env("client"), work + "/late-daemon.log");
+    testOk(late_daemon.waitForText("Certificate renewed successfully", kMonitorPass),
+           "a daemon started after the renewal hint renews");
+    late_daemon.stop();
 
     setDate(database, name, "renew_by", static_cast<long long>(time(nullptr)) - 1);
     testOk(waitFor([&] { return certificate(database, name).status == kPendingRenewal; }, kMonitorPass),

@@ -43,6 +43,7 @@ struct RecordedStatus {
 
 struct Validity {
     int64_t not_before{0}, not_after{0}, renew_by{0};
+    bool renewal_due{false};
 };
 
 struct StatusEntry {

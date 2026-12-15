@@ -376,6 +376,7 @@ DbCert getCertificateValidity(const StoragePtr &certs_db, serial_number_t serial
     certificate.not_before = validity.not_before;
     certificate.not_after = validity.not_after;
     certificate.renew_by = validity.renew_by;
+    certificate.renewal_due = validity.renewal_due;
     return certificate;
 }
 
@@ -1149,7 +1150,7 @@ void onGetStatus(const ConfigCms &config,
         const auto now = timeNow();
         const auto db_cert = getCertificateValidity(certs_db, serial);
         const auto cert_status = cert_status_creator.createPVACertificateStatus(
-            serial, status, now, status_date, CertDate(db_cert.renew_by), false);
+            serial, status, now, status_date, CertDate(db_cert.renew_by), db_cert.renewal_due);
         postCertificateStatus(status_pv, pv_name, serial, cert_status);
     } catch (std::exception &e) {
         log_err_printf(pvacms, "PVACMS: %s\n", e.what());
@@ -2505,7 +2506,7 @@ bool postUpdateToNextCertToNeedRenewal(const CertStatusFactory &creator, server:
         const auto status_date = timeNow();
         const auto validity = getCertificateValidity(certs_db, serial);
         const auto status = creator.createPVACertificateStatus(
-            serial, PENDING_RENEWAL, status_date, CertDate(timeNow()), CertDate(validity.renew_by), false);
+            serial, PENDING_RENEWAL, status_date, CertDate(timeNow()), CertDate(validity.renew_by), validity.renewal_due);
         postCertificateStatus(status_pv, name, serial, status);
         log_info_printf(pvacmsmonitor, "%s ==> PENDING_RENEWAL\n", getCertId(issuer_id, serial).c_str());
     } catch (const std::runtime_error &error) {
@@ -2529,7 +2530,7 @@ bool postUpdatesToNextCertStatusToBecomeInvalid(const CertStatusFactory &creator
         const auto validity = getCertificateValidity(certs_db, serial);
         const auto status = creator.createPVACertificateStatus(
             serial, static_cast<certstatus_t>(entry.status), status_date, CertDate(timeNow()),
-            CertDate(validity.renew_by), false);
+            CertDate(validity.renew_by), validity.renewal_due);
         postCertificateStatus(status_pv, name, serial, status);
         log_info_printf(pvacmsmonitor, "%s Certificate Status Keep Alive\n", getCertId(issuer_id, serial).c_str());
     } catch (const std::runtime_error &error) {
@@ -2636,7 +2637,7 @@ void postAuthorityChangeToWatchers(const CertStatusFactory &creator, const Statu
             const auto validity = getCertificateValidity(params.certs_db_, entry.serial);
             const auto status = creator.createPVACertificateStatus(
                 entry.serial, static_cast<certstatus_t>(entry.status), timeNow(), CertDate(timeNow()),
-                CertDate(validity.renew_by), false);
+                CertDate(validity.renew_by), validity.renewal_due);
             postCertificateStatus(params.status_pv_, name, entry.serial, status);
             ++posted;
         } catch (const std::runtime_error &error) {

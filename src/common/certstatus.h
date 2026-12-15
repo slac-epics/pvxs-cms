@@ -562,6 +562,8 @@ struct DbCert {
     time_t not_after{0};
     // renew by
     time_t renew_by{0};
+    // flagged for renewal
+    bool renewal_due{false};
     // status
     certstatus_t status;
     // The certificate's issuer ID (first 8 hex digits of the hex SKID)

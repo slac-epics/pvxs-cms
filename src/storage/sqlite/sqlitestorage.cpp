@@ -173,6 +173,7 @@ public:
             result.not_before = sqlite3_column_int64(statement, 0);
             result.not_after = sqlite3_column_int64(statement, 1);
             result.renew_by = sqlite3_column_int64(statement, 2);
+            result.renewal_due = sqlite3_column_int(statement, 3) != 0;
         }
         return result;
     }

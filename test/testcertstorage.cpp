@@ -217,6 +217,7 @@ void testApprovalAndRenewal() {
     fixture.provider->renew(1, VALID, 0, 300);
     testEq(number(fixture.database, "SELECT renewal_due FROM certs"), int64_t(1));
     testEq(fixture.provider->validity(1).renew_by, record.renew_by);
+    testOk(fixture.provider->validity(1).renewal_due, "validity reports the renewal flag");
     Certificate renewed;
     testOk1(fixture.provider->findRenewal(record, record.skid, 2, active, renewed));
     testEq(renewed.serial, uint64_t(1));
@@ -227,6 +228,7 @@ void testApprovalAndRenewal() {
            "a request with another key does not find the certificate");
     fixture.provider->renew(1, VALID, 1900, 400);
     testEq(fixture.provider->validity(1).renew_by, int64_t(1900));
+    testOk(!fixture.provider->validity(1).renewal_due, "renewing clears the renewal flag validity reports");
     testEq(number(fixture.database, "SELECT renewal_due FROM certs"), int64_t(0));
     testEq(number(fixture.database, "SELECT created_date FROM certs"), record.created_date);
     testOk1(!fixture.provider->findRenewal(record, record.skid, 2, active, renewed));
