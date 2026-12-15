@@ -13,9 +13,10 @@ on:
           - spva_krb
           - spva_ldap
           - spva_jwt
+          - k8s_lab_tools
           - k8s_lab_base
           - k8s_lab
-          - k8s_pvacms
+          - k8s_idm
           - k8s_testioc
           - k8s_tstioc
           - k8s_gateway
@@ -35,9 +36,10 @@ jobs:
       spva_krb_changed: ${{ steps.filter.outputs.spva_krb }}
       spva_ldap_changed: ${{ steps.filter.outputs.spva_ldap }}
       spva_jwt_changed: ${{ steps.filter.outputs.spva_jwt }}
+      k8s_lab_tools_changed: ${{ steps.filter.outputs.k8s_lab_tools }}
       k8s_lab_base_changed: ${{ steps.filter.outputs.k8s_lab_base }}
       k8s_lab_changed: ${{ steps.filter.outputs.k8s_lab }}
-      k8s_pvacms_changed: ${{ steps.filter.outputs.k8s_pvacms }}
+      k8s_idm_changed: ${{ steps.filter.outputs.k8s_idm }}
       k8s_testioc_changed: ${{ steps.filter.outputs.k8s_testioc }}
       k8s_tstioc_changed: ${{ steps.filter.outputs.k8s_tstioc }}
       k8s_gateway_changed: ${{ steps.filter.outputs.k8s_gateway }}
@@ -62,11 +64,13 @@ jobs:
               - 'example/docker/spva_krb/**'
             spva_ldap:
               - 'example/docker/spva_ldap/**'
+            k8s_lab_tools:
+              - 'example/kubernetes/docker/lab_tools/**'
             k8s_lab_base:
               - 'example/kubernetes/docker/lab_base/**'
             k8s_lab:
               - 'example/kubernetes/docker/lab/**'
-            k8s_pvacms:
+            k8s_idm:
               - 'example/kubernetes/docker/idm/**'
             k8s_testioc:
               - 'example/kubernetes/docker/testioc/**'
@@ -130,7 +134,7 @@ jobs:
       (github.event_name == 'push' && 
        needs.check_docker_changes.outputs.spva_std_changed == 'true' && 
        needs.check_docker_changes.outputs.non_docker_changed == 'false') ||
-      needs.build-pvxs.result == 'success'
+      needs.build-pvxs-cms.result == 'success'
     runs-on: ubuntu-22.04
     outputs:
       status: ${{ job.status }}
@@ -241,8 +245,46 @@ jobs:
             DOCKER_USERNAME=slac-epics
           tags: ghcr.io/slac-epics/spva_ldap:latest
 
+  build-k8s-lab-tools:
+    needs: [check_docker_changes]
+    if: |
+      always() &&
+      (github.event_name == 'workflow_dispatch' &&
+       github.event.inputs.build_target == 'k8s_lab_tools') ||
+      (github.event_name == 'push' &&
+       needs.check_docker_changes.outputs.k8s_lab_tools_changed == 'true')
+    runs-on: ubuntu-22.04
+    outputs:
+      status: ${{ job.status }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: main
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Login to Docker Hub
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push k8s lab_tools
+        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5
+        with:
+          context: example/kubernetes/docker/lab_tools/.
+          platforms: linux/amd64,linux/arm64
+          push: true
+          no-cache: true
+          build-args: |
+            DOCKER_REGISTRY=ghcr.io
+            DOCKER_USERNAME=slac-epics
+          tags: ghcr.io/slac-epics/lab_tools:latest
+
   build-k8s-lab-base:
-    needs: [check_docker_changes, build-pvxs-cms]
+    needs: [check_docker_changes, build-pvxs-cms, build-k8s-lab-tools]
     if: |
       always() &&
       (github.event_name == 'workflow_dispatch' &&
@@ -250,7 +292,8 @@ jobs:
       (github.event_name == 'push' &&
        needs.check_docker_changes.outputs.k8s_lab_base_changed == 'true' &&
        needs.check_docker_changes.outputs.non_docker_changed == 'false') ||
-      needs.build-pvxs-cms.result == 'success'
+      needs.build-pvxs-cms.result == 'success' ||
+      (github.event_name == 'push' && needs.build-k8s-lab-tools.result == 'success')
     runs-on: ubuntu-22.04
     outputs:
       status: ${{ job.status }}
@@ -279,8 +322,10 @@ jobs:
           build-args: |
             DOCKER_REGISTRY=ghcr.io
             DOCKER_USERNAME=slac-epics
-            BASE_IMAGE=pvxs
+            BASE_IMAGE=lab_tools
             BASE_IMAGE_TAG=latest
+            SOURCE_IMAGE=pvxs-cms
+            SOURCE_IMAGE_TAG=latest
           tags: ghcr.io/slac-epics/lab_base:latest
 
   build-k8s-lab:
