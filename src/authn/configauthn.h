@@ -28,6 +28,8 @@ class ConfigAuthN : public client::Config {
     std::vector<std::string> organizational_unit{};
     std::string country{"US"};
     bool no_status{false};
+    //! Write the configuration address into the certificate; daemon mode always does.
+    bool add_config_uri{false};
     //! Certificate authorities named on this invocation, in the order they were named. The first
     //! is asked to mint; the rest matter only when trust is being established.
     std::vector<std::string> issuer_ids{};

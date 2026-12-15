@@ -781,8 +781,8 @@ CertData getCertificate(bool & /*retrieved_credentials*/,
     CertData cert_data;
 
     if (auto credentials = authenticator.getCredentials(config, IS_USED_FOR_(cert_usage, ::cms::ssl::kForClient))) {
-        // If daemon mode, then add base uri to credentials
-        if (daemon_mode) credentials->config_uri_base = config.getCertPvPrefix();
+        // In daemon mode, or when asked, add base uri to credentials
+        if (daemon_mode || config.add_config_uri) credentials->config_uri_base = config.getCertPvPrefix();
 
         // What the keychain held before the request was sent. Anything an authenticator has to
         // trust while reading the reply comes from here, and the anchors it already holds are
