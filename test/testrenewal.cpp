@@ -8,13 +8,15 @@
  * date, the daemon renews in place on it, including a daemon started after the hint was sent,
  * a request with another key does not renew, a certificate past its renew-by date returns to
  * VALID in place, and neither an older certificate with the same key nor one whose renew-by date
- * is its expiry is renewed in place.
+ * is its expiry is renewed in place. An administrator can revoke a certificate past its renew-by
+ * date.
  *
  * Dates are moved in the database so each step waits for one status-monitor pass, not for the
  * dates themselves.
  */
 
 #include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
@@ -44,6 +46,7 @@ namespace {
 
 constexpr int kValid = 1;
 constexpr int kPendingRenewal = 4;
+constexpr int kRevoked = 6;
 constexpr double kMonitorPass = 45.0;  // pvacms checks dates every 15 seconds
 
 int freePort() {
@@ -262,9 +265,10 @@ MAIN(testrenewal) {
         return 1;
     }
     const std::string bin = std::string("../../bin/") + arch + "/";
-    const std::string pvacms_program = bin + "pvacms", authnstd = bin + "authnstd";
+    const std::string pvacms_program = bin + "pvacms", authnstd = bin + "authnstd", pvxcert = bin + "pvxcert";
     requireExecutable(pvacms_program);
     requireExecutable(authnstd);
+    requireExecutable(pvxcert);
 
     char work_template[] = "/tmp/pvacms-renewal-XXXXXX";
     if (!mkdtemp(work_template)) testAbort("could not create a scratch directory: %s", strerror(errno));
@@ -272,7 +276,7 @@ MAIN(testrenewal) {
     const std::string database = work + "/certs.db";
     const std::string name = "renewal";
 
-    testPlan(19);
+    testPlan(20);
 
     const auto pvacms_port = std::to_string(freePort());
     const auto pvacms_env = isolatedEnvironment({
@@ -406,6 +410,17 @@ MAIN(testrenewal) {
     testOk(scalar(database, "SELECT renew_by - not_after" + newest, name) == 0 &&
                scalar(database, "SELECT renewal_due" + newest, name) == 1,
            "a certificate whose renew-by date is its expiry is not renewed in place");
+
+    // Renewal would return a certificate past its renew-by date to VALID, so it has to be revocable
+    execute(database, "UPDATE certs SET status = 4 WHERE serial = (SELECT serial" + newest + ")", name);
+    char cert_id[64];
+    snprintf(cert_id, sizeof(cert_id), "%s:%020llu", issuer.substr(0, 8).c_str(),
+             static_cast<unsigned long long>(scalar(database, "SELECT serial" + newest, name)));
+    auto admin_env = client_env("admin");
+    admin_env.push_back("EPICS_PVA_TLS_KEYCHAIN=" + work + "/pvacms/config/pva/1.5/admin.p12");
+    testOk(run(pvxcert, {"-R", cert_id}, admin_env, work + "/revoke.log") == 0 &&
+               scalar(database, "SELECT status" + newest, name) == kRevoked,
+           "an administrator can revoke a PENDING_RENEWAL certificate");
 
     pvacms.stop();
     const int failures = testDone();

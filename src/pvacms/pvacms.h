@@ -109,7 +109,7 @@ void onDeny(const ConfigCms &config, const StoragePtr &certs_db, const std::stri
             const ossl_shared_ptr<STACK_OF(X509)> &cert_auth_chain);
 int readOptions(ConfigCms &config, int argc, char *argv[], bool &verbose);
 void updateCertificateStatus(const StoragePtr &certs_db, uint64_t serial, certstatus_t cert_status,
-                             int approval_status, const std::vector<certstatus_t> &valid_status = {PENDING_APPROVAL, PENDING, VALID});
+                             int approval_status, const std::vector<certstatus_t> &valid_status);
 void updateCertificateRenewalStatus(const StoragePtr &certs_db, uint64_t serial, certstatus_t cert_status, time_t renew_by);
 void touchCertificateStatus(const StoragePtr &certs_db, uint64_t serial);
 certstatus_t storeCertificate(const StoragePtr &certs_db, CertFactory &cert_factory);

@@ -1192,7 +1192,7 @@ void onRevoke(const ConfigCms &config,
         log_debug_printf(pvacms, "REVOKE: Certificate %s\n", getCertId(our_issuer_id, serial).c_str());
 
         // set status value
-        updateCertificateStatus(certs_db, serial, REVOKED, 0);
+        updateCertificateStatus(certs_db, serial, REVOKED, 0, {PENDING_APPROVAL, PENDING, VALID, PENDING_RENEWAL});
 
         const auto revocation_date = timeNow();
         const auto ocsp_status = cert_status_creator.createPVACertificateStatus(
