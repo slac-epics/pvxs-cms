@@ -298,26 +298,6 @@ class Auth {
     virtual void updateDefs(client::Config::defs_t &defs) const {}
 
     /**
-     * @brief Registration of all supported auth methods.
-     *
-     * This static member is used to store all the supported authenticators.
-     * The registration performed by each authenticator adds an entry to this map.
-     * Registration is performed as follows:
-     *
-     * @code
-     * #define PVXS_XXX_AUTH_TYPE "xxx"
-     * struct AuthXxxRegistrar {
-     *     AuthXxxRegistrar() {
-     *         AuthRegistry::instance().registerAuth(PVXS_XXX_AUTH_TYPE, std::unique_ptr<Auth>(new AuthXxx()));
-     *     }
-     * } auth_n_xxx_registrar;
-     * @endcode
-     *
-     * This will add an entry to the map for AuthXxx.
-     */
-    static std::map<const std::string, std::shared_ptr<Auth>> auths;
-
-    /**
      * @brief Get the authenticator for the given type.
      *
      * This function returns a pointer to the authenticator for the given type.

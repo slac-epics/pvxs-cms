@@ -30,7 +30,6 @@ using cms::detail::ossl_shared_ptr;
 
 #define PVXS_DEFAULT_AUTH_TYPE "std"
 
-#define METHOD_STRING(type) ((type) + " credentials"))
 #define NAME_STRING(name, org) name + (org.empty() ? "" : ("@" + (org)))
 
 /**
