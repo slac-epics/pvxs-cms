@@ -362,7 +362,10 @@ MAIN(testrenewal) {
             "EPICS_PVAS_AUTO_BEACON_ADDR_LIST=NO",
         });
     };
-    const std::vector<std::string> request{"-u", "client", "-n", name, "-t", "1"};
+    // An organization of its own, because the default is the host name, which can be longer than
+    // the 64 characters a certificate subject allows
+    const std::string organization = "renewal.example.org";
+    const std::vector<std::string> request{"-u", "client", "-n", name, "-o", organization, "-t", "1"};
     const auto with = [&request](std::vector<std::string> extra) {
         extra.insert(extra.end(), request.begin(), request.end());
         return extra;
@@ -506,7 +509,7 @@ MAIN(testrenewal) {
     // A revoked certificate is replaced by a new one, whose renew-by date the daemon publishes
     {
         const std::string minted = "renewal-minted";
-        const std::vector<std::string> minted_request{"-u", "client", "-n", minted, "-t", "1"};
+        const std::vector<std::string> minted_request{"-u", "client", "-n", minted, "-o", organization, "-t", "1"};
         std::vector<std::string> minted_daemon_request{"-D"};
         minted_daemon_request.insert(minted_daemon_request.end(), minted_request.begin(), minted_request.end());
         const auto minted_env = client_env("minted");
