@@ -15,3 +15,5 @@ cfg
 # the whole image chain. The gateway and cs-studio images copy from here
 # via the workspace-root context, which has its own .dockerignore.
 example/kubernetes
+# The image workflow builds the gateway from this repository's root.
+!example/kubernetes/docker/gateway
